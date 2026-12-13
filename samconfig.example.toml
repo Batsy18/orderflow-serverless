@@ -1,0 +1,21 @@
+# Copy this file to samconfig.toml (gitignored) before the first deploy.
+# Never put an AWS profile name or an account ID in it: select the profile with the
+# AWS_PROFILE environment variable instead.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "orderflow-dev"
+region = "eu-north-1"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+parameter_overrides = "Stage=dev ReportScheduleState=DISABLED"

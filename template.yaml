@@ -1,0 +1,68 @@
+AWSTemplateFormatVersion: '2010-09-09'
+# The SAM transform expands the short AWS::Serverless::* resources below into plain
+# CloudFormation resources (e.g. a Lambda function plus its IAM execution role).
+Transform: AWS::Serverless-2016-10-31
+Description: orderflow-serverless - event-driven order processing on AWS (Phase 0 skeleton)
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedPattern: '^[a-z][a-z0-9-]{1,15}$'
+    Description: Deployment stage, used to tell resources of different environments apart.
+  ReportScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+    Description: >-
+      State of the EventBridge Scheduler schedule that starts the report workflow.
+      Keep it DISABLED except during a test or the demo.
+
+# Defaults shared by every AWS::Serverless::Function in this template.
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 10
+    LoggingConfig:
+      LogFormat: JSON
+    Environment:
+      Variables:
+        STAGE: !Ref Stage
+        # Map stack traces in CloudWatch back to the TypeScript sources via the bundled source maps.
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  HelloFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Phase 0 smoke test - proves the TypeScript + AWS SDK bundle builds and loads.
+      CodeUri: ./
+      Handler: handler.handler
+    # Build settings are per function (Globals cannot hold Metadata).
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/hello/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        # The bundled AWS SDK still contains a few CommonJS `require` calls. ESM has no
+        # `require`, so define one at the top of the bundle.
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+Outputs:
+  HelloFunctionName:
+    Description: Name of the Phase 0 smoke-test function.
+    Value: !Ref HelloFunction
+  # TODO(Phase 4): remove this output once ReportScheduleState is wired to the EventBridge
+  # Scheduler's State property. It only exists so cfn-lint does not flag the parameter as unused.
+  ReportScheduleState:
+    Description: Placeholder echo of the ReportScheduleState parameter.
+    Value: !Ref ReportScheduleState

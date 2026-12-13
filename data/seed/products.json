@@ -1,0 +1,26 @@
+[
+  {
+    "productId": "P100",
+    "name": "Mechanical Keyboard",
+    "unitPrice": 12000,
+    "availableQuantity": 50
+  },
+  {
+    "productId": "P200",
+    "name": "27-inch Monitor",
+    "unitPrice": 30000,
+    "availableQuantity": 20
+  },
+  {
+    "productId": "P300",
+    "name": "Limited Edition Desk Lamp",
+    "unitPrice": 4500,
+    "availableQuantity": 1
+  },
+  {
+    "productId": "P400",
+    "name": "Noise-Cancelling Headphones",
+    "unitPrice": 60000,
+    "availableQuantity": 10
+  }
+]

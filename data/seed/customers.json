@@ -1,0 +1,20 @@
+[
+  {
+    "customerId": "CUST-101",
+    "name": "Alice Example",
+    "email": "alice@example.com",
+    "status": "ACTIVE"
+  },
+  {
+    "customerId": "CUST-102",
+    "name": "Bob Example",
+    "email": "bob@example.com",
+    "status": "ACTIVE"
+  },
+  {
+    "customerId": "CUST-666",
+    "name": "Mallory Example",
+    "email": "mallory@example.com",
+    "status": "BLOCKED"
+  }
+]

@@ -57,10 +57,126 @@ Resources:
         Banner:
           - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
 
+  # ---------------------------------------------------------------------------
+  # Data layer (Phase 1). No TableName/BucketName: CloudFormation generates unique
+  # names from the stack name, and scripts/Lambdas read them from Outputs/env vars.
+  # PAY_PER_REQUEST = on-demand: no capacity to provision, billed per request.
+  # DeletionPolicy/UpdateReplacePolicy Delete: `sam delete` removes the data too.
+  # ---------------------------------------------------------------------------
+  CustomersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: customerId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: customerId
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+  ProductsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: productId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: productId
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+  # One table holds both the order header (SK = META) and its lines (SK = ITEM#<productId>),
+  # so a single Query on orderId returns the whole order.
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      # Only key attributes (table + GSI keys) are declared; DynamoDB is schemaless otherwise.
+      AttributeDefinitions:
+        - AttributeName: orderId
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: processedDate
+          AttributeType: S
+        - AttributeName: processedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # Sparse index: only items that have processedDate (final META items) appear in it,
+        # so the report workflow can query "orders processed on day X between t1 and t2".
+        - IndexName: ByProcessedDate
+          KeySchema:
+            - AttributeName: processedDate
+              KeyType: HASH
+            - AttributeName: processedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+  # Single bucket: order files under orders/incoming/, reports under reports/ (ADR #6).
+  DataBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      # Send every object event to the default EventBridge bus; the Phase 3 rule filters
+      # them by bucket, prefix and suffix.
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireObjectsAfter30Days
+            Status: Enabled
+            ExpirationInDays: 30
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
 Outputs:
   HelloFunctionName:
     Description: Name of the Phase 0 smoke-test function.
     Value: !Ref HelloFunction
+  CustomersTableName:
+    Description: DynamoDB table with customers (PK customerId).
+    Value: !Ref CustomersTable
+  ProductsTableName:
+    Description: DynamoDB table with products, prices in integer cents (PK productId).
+    Value: !Ref ProductsTable
+  OrdersTableName:
+    Description: DynamoDB table with orders (PK orderId, SK META | ITEM#<productId>, GSI ByProcessedDate).
+    Value: !Ref OrdersTable
+  DataBucketName:
+    Description: S3 bucket for order files (orders/incoming/) and reports (reports/).
+    Value: !Ref DataBucket
   # TODO(Phase 4): remove this output once ReportScheduleState is wired to the EventBridge
   # Scheduler's State property. It only exists so cfn-lint does not flag the parameter as unused.
   ReportScheduleState:

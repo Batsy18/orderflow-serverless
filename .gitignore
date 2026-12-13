@@ -1,0 +1,22 @@
+# dependencies / build
+node_modules/
+dist/
+.aws-sam/
+coverage/
+
+# local env and deploy config (may contain profile/account details)
+.env
+.env.*
+!.env.example
+samconfig.toml
+
+# local-only Claude Code files
+CLAUDE.md
+.claude/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

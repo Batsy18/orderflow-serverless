@@ -1,4 +1,9 @@
-import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  DynamoDBClient,
+  type AttributeValue,
+} from '@aws-sdk/client-dynamodb';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
 import {
   DynamoDBDocumentClient,
   GetCommand,
@@ -59,7 +64,10 @@ export async function getItem<T extends object>(
 
 export type PutCondition = Pick<
   PutCommandInput,
-  'ConditionExpression' | 'ExpressionAttributeNames' | 'ExpressionAttributeValues'
+  | 'ConditionExpression'
+  | 'ExpressionAttributeNames'
+  | 'ExpressionAttributeValues'
+  | 'ReturnValuesOnConditionCheckFailure'
 >;
 
 /** Writes the whole item. Pass a condition (e.g. `attribute_not_exists(...)`) to make it conditional. */
@@ -72,6 +80,16 @@ export async function putItem<T extends object>(
   await doc.send(
     new PutCommand({ TableName: tableName, Item: item as Record<string, unknown>, ...condition }),
   );
+}
+
+/**
+ * With `ReturnValuesOnConditionCheckFailure: 'ALL_OLD'`, a failed conditional write returns the
+ * item as it is now, so no extra read is needed. The DocumentClient does not convert error
+ * payloads, so the raw `{ S: "..." }` attribute map is unmarshalled here.
+ */
+export function oldItemFromConditionFailure<T extends object>(error: unknown): T | undefined {
+  const raw = (error as { Item?: Record<string, AttributeValue> } | undefined)?.Item;
+  return raw ? (unmarshall(raw) as T) : undefined;
 }
 
 /** A conditional write was rejected because its ConditionExpression was false. */

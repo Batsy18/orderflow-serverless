@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 # The SAM transform expands the short AWS::Serverless::* resources below into plain
 # CloudFormation resources (e.g. a Lambda function plus its IAM execution role).
 Transform: AWS::Serverless-2016-10-31
-Description: orderflow-serverless - event-driven order processing on AWS (Phase 0 skeleton)
+Description: orderflow-serverless - event-driven order processing on AWS
 
 Parameters:
   Stage:
@@ -32,28 +32,317 @@ Globals:
         STAGE: !Ref Stage
         # Map stack traces in CloudWatch back to the TypeScript sources via the bundled source maps.
         NODE_OPTIONS: --enable-source-maps
+        # Structured JSON logs (src/lib/logger.ts).
+        POWERTOOLS_SERVICE_NAME: orderflow
+        POWERTOOLS_LOG_LEVEL: INFO
 
 Resources:
-  HelloFunction:
+  # ---------------------------------------------------------------------------
+  # Lambda functions (Phase 2). One responsibility each; least-privilege IAM via SAM
+  # policy templates (each expands to an IAM policy scoped to exactly one table/bucket).
+  # Every function needs its own Metadata block (Globals cannot hold Metadata); the build
+  # settings must stay identical - tests/template.test.ts enforces that.
+  # The bundled AWS SDK still contains a few CommonJS `require` calls. ESM has no `require`,
+  # so the Banner defines one at the top of each bundle.
+  # ---------------------------------------------------------------------------
+  LoadOrderFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Description: Phase 0 smoke test - proves the TypeScript + AWS SDK bundle builds and loads.
+      Description: '1. Reads the order file from S3 and parses the JSON.'
       CodeUri: ./
       Handler: handler.handler
-    # Build settings are per function (Globals cannot hold Metadata).
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref DataBucket
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
         EntryPoints:
-          - src/functions/hello/handler.ts
+          - src/functions/load-order/handler.ts
         Format: esm
         OutExtension:
           - .js=.mjs
         Target: es2023
         Minify: true
         Sourcemap: true
-        # The bundled AWS SDK still contains a few CommonJS `require` calls. ESM has no
-        # `require`, so define one at the top of the bundle.
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  ValidateOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '2. Validates the order against the business rules (pure).'
+      CodeUri: ./
+      Handler: handler.handler
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/validate-order/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  RegisterOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '3. Idempotency gate: conditional put of the order META item.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref OrdersTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/register-order/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  CheckItemAvailabilityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '4. Map iteration: product exists, enough stock, price snapshot.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          PRODUCTS_TABLE: !Ref ProductsTable
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ProductsTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/check-item-availability/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  CheckCustomerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '5. Customer exists and is ACTIVE.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          CUSTOMERS_TABLE: !Ref CustomersTable
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref CustomersTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/check-customer/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  CalculateTotalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '6. Subtotal, discount and delivery charge (pure).'
+      CodeUri: ./
+      Handler: handler.handler
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/calculate-total/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  ProcessPaymentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '7. Simulated payment, idempotent per orderId.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref OrdersTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/process-payment/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  FinalizeOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '8. One transaction: decrement stock, write ITEM# rows, CONFIRMED.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+          PRODUCTS_TABLE: !Ref ProductsTable
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref OrdersTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref ProductsTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/finalize-order/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  RefundPaymentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '9. Compensation: simulated refund of a paid order.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref OrdersTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/refund-payment/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  SendNotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '10. Simulated customer notification.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref OrdersTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/send-notification/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  RecordRejectionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '11. Records a rejection (REJECTED + reason) as a final state.'
+      CodeUri: ./
+      Handler: handler.handler
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref OrdersTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/record-rejection/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
+        Banner:
+          - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
+
+  BuildReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: '12. Report workflow: queries the ByProcessedDate index and summarizes.'
+      CodeUri: ./
+      Handler: handler.handler
+      Timeout: 30
+      Environment:
+        Variables:
+          ORDERS_TABLE: !Ref OrdersTable
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref OrdersTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints:
+          - src/functions/build-report/handler.ts
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Target: es2023
+        Minify: true
+        Sourcemap: true
         Banner:
           - "js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);"
 
@@ -162,9 +451,6 @@ Resources:
               DaysAfterInitiation: 1
 
 Outputs:
-  HelloFunctionName:
-    Description: Name of the Phase 0 smoke-test function.
-    Value: !Ref HelloFunction
   CustomersTableName:
     Description: DynamoDB table with customers (PK customerId).
     Value: !Ref CustomersTable

@@ -16,6 +16,7 @@ Three DynamoDB tables in on-demand mode. All money values are stored as **intege
 
 - An order and its lines share a partition, so one `Query` on `orderId` returns the whole order, and the confirmation can write all of them in a single transaction.
 - `unitPriceAtPurchase` is a snapshot: changing a product's price later does not change past orders.
+- Two more row types live in **Orders**: a file rejected before registration is stored under `INVALID#<file key>` (with the `orderId` it carried, if any, in `submittedOrderId`), so a broken file can never overwrite a real order; and every ignored duplicate submission adds a `DUP#<receivedAt>#<execution>` event row next to the untouched `META` item, so reports can count duplicates.
 - The **`ByProcessedDate`** global secondary index (partition `processedDate` = `YYYY-MM-DD`, sort `processedAt`) is **sparse**: only finished order headers carry these attributes, so the report workflow queries just the orders processed in its time window.
 
 ```mermaid

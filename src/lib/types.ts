@@ -26,10 +26,15 @@ export interface Product {
   updatedAt: string;
 }
 
-// ---------- Orders table (PK: orderId, SK: META | ITEM#<productId>) ----------
+// ---------- Orders table (PK: orderId, SK: META | ITEM#<productId> | DUP#<receivedAt>#<id>) ----------
 
 export const META_SK = 'META';
 export const ITEM_SK_PREFIX = 'ITEM#';
+export const DUP_SK_PREFIX = 'DUP#';
+/** Partition-key prefix for files rejected before registration (Varsayımlar #2). */
+export const INVALID_PK_PREFIX = 'INVALID#';
+/** S3 prefix that order files are uploaded under; the EventBridge rule matches it. */
+export const INCOMING_PREFIX = 'orders/incoming/';
 
 export type OrderStatus =
   'PROCESSING' | 'PAYMENT_PENDING' | 'PAID' | 'CONFIRMED' | 'REJECTED' | 'REFUNDED';
@@ -47,20 +52,34 @@ export type DeliveryType = 'STANDARD' | 'EXPRESS';
 export type PaymentMethod = 'CREDIT_CARD' | 'DEBIT_CARD' | 'WALLET';
 export type NotificationStatus = 'SENT' | 'FAILED';
 
+export type PaymentStatus = 'PENDING' | 'SUCCEEDED' | 'FAILED' | 'REFUNDED';
+
+/** Payment sub-document on the META item. register-order creates it as { PENDING, 0 }. */
 export interface PaymentRecord {
-  status: 'SUCCEEDED' | 'FAILED' | 'REFUNDED';
+  status: PaymentStatus;
+  /** How many times process-payment has tried to charge this order. */
   attempts: number;
   transactionId?: string;
+  amount?: Cents;
+  paidAt?: string;
+  refundedAt?: string;
 }
 
 /** The order header item (SK = "META"). */
 export interface OrderMeta {
-  /** `ORD-<digits>`, or `INVALID#<s3-file-name>` for files without a usable orderId. */
+  /**
+   * `ORD-<digits>`, or `INVALID#<key under orders/incoming/>` for a file rejected before
+   * registration (it may carry no usable orderId, or one that belongs to a real order).
+   */
   orderId: string;
+  /** For INVALID# records: the orderId written in the file, if it had one. */
+  submittedOrderId?: string;
   SK: typeof META_SK;
   customerId?: string;
   status: OrderStatus;
   rejectionReason?: RejectionReason;
+  /** Human-readable detail of the rejection, e.g. the validation errors. */
+  rejectionDetails?: string[];
   subtotal?: Cents;
   discount?: Cents;
   deliveryCharge?: Cents;
@@ -69,6 +88,7 @@ export interface OrderMeta {
   paymentMethod?: PaymentMethod;
   payment?: PaymentRecord;
   notificationStatus?: NotificationStatus;
+  notifiedAt?: string;
   /** S3 key of the order file that started the workflow. */
   sourceKey: string;
   receivedAt: string;
@@ -90,6 +110,22 @@ export interface OrderItem {
   lineTotal: Cents;
 }
 
+/**
+ * Event row written when an already-registered orderId arrives again (Varsayımlar #7).
+ * It never touches the META item; it exists so the report can count ignored duplicates.
+ */
+export interface DuplicateEvent {
+  orderId: string;
+  SK: `${typeof DUP_SK_PREFIX}${string}`;
+  status: 'DUPLICATE_IGNORED';
+  existingStatus?: OrderStatus;
+  sourceKey: string;
+  receivedAt: string;
+  processedAt: string;
+  processedDate: string;
+  executionArn?: string;
+}
+
 // ---------- Key helpers ----------
 
 export const customerKey = (customerId: string) => ({ customerId });
@@ -99,6 +135,21 @@ export const orderItemKey = (orderId: string, productId: string) => ({
   orderId,
   SK: `${ITEM_SK_PREFIX}${productId}` as const,
 });
+
+/** DUP#<receivedAt>#<uniqueId>: unique even for two duplicates in the same millisecond. */
+export const duplicateEventKey = (orderId: string, receivedAt: string, uniqueId: string) => ({
+  orderId,
+  SK: `${DUP_SK_PREFIX}${receivedAt}#${uniqueId}` as const,
+});
+/** INVALID#<key under orders/incoming/>, e.g. INVALID#T02-invalid.json. */
+export const invalidOrderId = (sourceKey: string): string =>
+  `${INVALID_PK_PREFIX}${sourceKey.startsWith(INCOMING_PREFIX) ? sourceKey.slice(INCOMING_PREFIX.length) : sourceKey}`;
+
+/** processedAt (ISO) + processedDate (UTC day): the two ByProcessedDate GSI keys. */
+export const processedFields = (now: Date) => {
+  const processedAt = now.toISOString();
+  return { processedAt, processedDate: processedAt.slice(0, 10) };
+};
 
 /** True if the value is a whole, non-negative number of cents. */
 export const isCents = (value: unknown): value is Cents =>

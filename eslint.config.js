@@ -15,6 +15,13 @@ export default tseslint.config(
       },
     },
   },
+  {
+    rules: {
+      // Lambda handlers are async by contract (errors must become rejected promises), even
+      // when a pure step such as calculate-total has nothing to await.
+      '@typescript-eslint/require-await': 'off',
+    },
+  },
   // Plain JS config files are not part of tsconfig, so lint them without type information.
   { files: ['**/*.js'], ...tseslint.configs.disableTypeChecked },
   // Must stay last: turns off stylistic rules that would fight with Prettier.

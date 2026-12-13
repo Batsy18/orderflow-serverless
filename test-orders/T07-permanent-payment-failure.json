@@ -1,0 +1,15 @@
+{
+  "orderId": "ORD-1007",
+  "customerId": "CUST-102",
+  "items": [
+    {
+      "productId": "P200",
+      "quantity": 1
+    }
+  ],
+  "paymentMethod": "WALLET",
+  "deliveryType": "STANDARD",
+  "simulation": {
+    "payment": "PERMANENT_FAILURE"
+  }
+}

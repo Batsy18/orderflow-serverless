@@ -450,6 +450,113 @@ Resources:
             AbortIncompleteMultipartUpload:
               DaysAfterInitiation: 1
 
+  # ---------------------------------------------------------------------------
+  # Order workflow (Phase 3): Standard state machine (ADR #5), started by an
+  # EventBridge rule for every order file uploaded under orders/incoming/ (ADR #6).
+  # ---------------------------------------------------------------------------
+  OrderProcessingLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      # The /aws/vendedlogs/ prefix is the AWS recommendation for Step Functions logs.
+      LogGroupName: !Sub /aws/vendedlogs/states/orderflow-${Stage}-order-processing
+      RetentionInDays: 14
+
+  OrderProcessingStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachines/order-processing.asl.json
+      # Replaces the ${...} placeholders in the ASL file at deploy time.
+      DefinitionSubstitutions:
+        LoadOrderFunctionArn: !GetAtt LoadOrderFunction.Arn
+        ValidateOrderFunctionArn: !GetAtt ValidateOrderFunction.Arn
+        RegisterOrderFunctionArn: !GetAtt RegisterOrderFunction.Arn
+        CheckItemAvailabilityFunctionArn: !GetAtt CheckItemAvailabilityFunction.Arn
+        CheckCustomerFunctionArn: !GetAtt CheckCustomerFunction.Arn
+        CalculateTotalFunctionArn: !GetAtt CalculateTotalFunction.Arn
+        ProcessPaymentFunctionArn: !GetAtt ProcessPaymentFunction.Arn
+        FinalizeOrderFunctionArn: !GetAtt FinalizeOrderFunction.Arn
+        RefundPaymentFunctionArn: !GetAtt RefundPaymentFunction.Arn
+        SendNotificationFunctionArn: !GetAtt SendNotificationFunction.Arn
+        RecordRejectionFunctionArn: !GetAtt RecordRejectionFunction.Arn
+        OrdersTableName: !Ref OrdersTable
+      Logging:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt OrderProcessingLogGroup.Arn
+      Tracing:
+        Enabled: true
+      Policies:
+        # Invoke exactly the 11 functions of this workflow, nothing else.
+        - LambdaInvokePolicy:
+            FunctionName: !Ref LoadOrderFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ValidateOrderFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RegisterOrderFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CheckItemAvailabilityFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CheckCustomerFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CalculateTotalFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ProcessPaymentFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref FinalizeOrderFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RefundPaymentFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SendNotificationFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RecordRejectionFunction
+        # Mark Notification Failed: direct DynamoDB updateItem integration.
+        - DynamoDBWritePolicy:
+            TableName: !Ref OrdersTable
+        # Log delivery and X-Ray: AWS only accepts Resource "*" for these actions
+        # (documented exception to least privilege for Step Functions logging/tracing).
+        - Statement:
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+                - xray:PutTraceSegments
+                - xray:PutTelemetryRecords
+                - xray:GetSamplingRules
+                - xray:GetSamplingTargets
+              Resource: '*'
+      Events:
+        OrderFileUploaded:
+          # SAM creates the EventBridge rule plus an IAM role that may only start this state machine.
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.s3]
+              detail-type: [Object Created]
+              detail:
+                bucket:
+                  name: [!Ref DataBucket]
+                object:
+                  # Only order files: reports are written under reports/, so they never match
+                  # and the report workflow cannot trigger this one (no recursion).
+                  key: [{ wildcard: orders/incoming/*.json }]
+            # Pass only what the workflow needs instead of the whole S3 event.
+            InputTransformer:
+              InputPathsMap:
+                bucket: $.detail.bucket.name
+                key: $.detail.object.key
+              InputTemplate: '{"bucket": "<bucket>", "key": "<key>"}'
+
 Outputs:
   CustomersTableName:
     Description: DynamoDB table with customers (PK customerId).
@@ -460,6 +567,9 @@ Outputs:
   OrdersTableName:
     Description: DynamoDB table with orders (PK orderId, SK META | ITEM#<productId>, GSI ByProcessedDate).
     Value: !Ref OrdersTable
+  OrderProcessingStateMachineArn:
+    Description: State machine that processes one uploaded order file.
+    Value: !Ref OrderProcessingStateMachine
   DataBucketName:
     Description: S3 bucket for order files (orders/incoming/) and reports (reports/).
     Value: !Ref DataBucket

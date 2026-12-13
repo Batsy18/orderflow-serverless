@@ -1,0 +1,23 @@
+# Test orders
+
+Upload a file to `s3://<DataBucketName>/orders/incoming/` to start one execution of the order workflow. Data comes from `data/seed/` (`npm run seed -- --reset` restores it).
+
+Several scenarios share products, so absolute stock values depend on the order you run them in. Stock expectations are therefore **deltas**: the runner measures stock before and after each scenario.
+
+Totals are integer cents. Prices: P100 = 12000, P200 = 30000, P300 = 4500, P400 = 60000.
+
+| File                                 | Scenario                                                                                 | Expected result                                                                                                       | Stock delta               |
+| ------------------------------------ | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `T01-valid.json`                     | T1 – valid order: ORD-1001, CUST-101, P100 ×2 + P200 ×1, standard                        | `CONFIRMED`; subtotal 54000, discount 5400, total **48600**; 2 `ITEM#` rows                                           | P100 −2, P200 −1          |
+| `T02-invalid.json`                   | T2 – invalid order: no customerId, quantity 0, P100 twice, payment `CASH`                | `REJECTED` / `INVALID`, stored under `INVALID#T02-invalid.json` with `submittedOrderId` ORD-1002                      | no change                 |
+| `T03-insufficient-stock.json`        | T3 – P300 ×2, only 1 in stock                                                            | `REJECTED` / `OUT_OF_STOCK`                                                                                           | no change                 |
+| `T04-blocked-customer.json`          | T4 – CUST-666 is `BLOCKED`                                                               | `REJECTED` / `CUSTOMER_BLOCKED`                                                                                       | no change                 |
+| `T05-multi-item.json`                | T5 – P100 ×3 + P200 ×1 + P400 ×1, express                                                | `CONFIRMED`; subtotal 126000, discount 12600, delivery 1500, total **114900**; 3 `ITEM#` rows (Map runs 3 iterations) | P100 −3, P200 −1, P400 −1 |
+| `T06-temporary-payment-failure.json` | T6 – `simulation.payment = TEMPORARY_FAILURE_ONCE`                                       | `CONFIRMED` after one retry of _Process Payment_; `payment.attempts = 2`; total 12000                                 | P100 −1                   |
+| `T07-permanent-payment-failure.json` | T7 – `simulation.payment = PERMANENT_FAILURE`                                            | `REJECTED` / `PAYMENT_FAILED`, `payment.status = FAILED`, no retry                                                    | no change                 |
+| `T08-duplicate.json`                 | T8 – same orderId as T01 (ORD-1001), different content; run **after** T01                | `DUPLICATE_IGNORED`; ORD-1001 unchanged; one `DUP#…` event row; no second payment                                     | no change                 |
+| `T09-stock-update.json`              | T9 – successful order: P400 ×1, express                                                  | `CONFIRMED`; total **55500** (60000 − 6000 + 1500)                                                                    | P400 −1                   |
+| _(no file)_                          | T10 – price change after completion: after T01, run `npm run change-price -- P100 15000` | ORD-1001 keeps `unitPriceAtPurchase` 12000 on `ITEM#P100` and `totalAmount` 48600                                     | no change                 |
+| _(no file)_                          | T11 – scheduled workflow: the EventBridge Scheduler starts the report workflow (Phase 4) | a report JSON appears under `reports/` without any upload                                                             | no change                 |
+| `E01-notification-failure.json`      | extra – `simulation.notification = FAIL`                                                 | `CONFIRMED`, `notificationStatus = FAILED` (via _Mark Notification Failed_); payment not repeated                     | P100 −1                   |
+| `E02-broken-json.json`               | extra – file is not valid JSON                                                           | `REJECTED` / `INVALID` via the _Load Order_ catch, stored under `INVALID#E02-broken-json.json`                        | no change                 |

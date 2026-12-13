@@ -79,6 +79,7 @@ describe('record-rejection', () => {
       orderId: 'ORD-1001',
       reason: 'INVALID',
       details: ['items: items must be an array of 1-49 lines'],
+      executionArn: 'arn:exec/2',
     });
 
     expect(result).toEqual({
@@ -93,6 +94,7 @@ describe('record-rejection', () => {
       submittedOrderId: 'ORD-1001',
       status: 'REJECTED',
       rejectionReason: 'INVALID',
+      executionArn: 'arn:exec/2',
     });
     expect(item?.processedDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });

@@ -1,0 +1,19 @@
+{
+  "orderId": "ORD-1002",
+  "items": [
+    {
+      "productId": "P100",
+      "quantity": 0
+    },
+    {
+      "productId": "P200",
+      "quantity": 1
+    },
+    {
+      "productId": "P100",
+      "quantity": 1
+    }
+  ],
+  "paymentMethod": "CASH",
+  "deliveryType": "STANDARD"
+}

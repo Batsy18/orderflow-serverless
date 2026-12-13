@@ -3,3 +3,4 @@ package-lock.json
 coverage/
 dist/
 .remember/
+test-orders/E02-broken-json.json

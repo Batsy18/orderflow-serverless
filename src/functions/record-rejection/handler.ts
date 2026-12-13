@@ -30,6 +30,8 @@ export interface RecordRejectionInput {
   /** The orderId written in the file, if any (may be missing or malformed when not registered). */
   orderId?: unknown;
   details?: string[];
+  /** Step Functions execution that processed the file, stored on INVALID# records. */
+  executionArn?: string;
 }
 
 export interface RecordRejectionOutput {
@@ -59,6 +61,7 @@ export const handler = async (event: RecordRejectionInput): Promise<RecordReject
       sourceKey,
       receivedAt: now.toISOString(),
       ...processed,
+      executionArn: event.executionArn,
     };
     await putItem(doc, table, record);
     logger.info('Rejected before registration', { key: record.orderId, details });

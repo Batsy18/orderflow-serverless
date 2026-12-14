@@ -640,7 +640,9 @@ Resources:
             State: !Ref ReportScheduleState
             FlexibleTimeWindow:
               Mode: 'OFF'
-            Input: !Sub '{"windowMinutes": ${ReportWindowMinutes}}'
+            # <aws.scheduler.scheduled-time> is filled in by EventBridge Scheduler with the planned
+            # run time (exactly one period apart), so the report windows neither overlap nor leave gaps.
+            Input: !Sub '{"windowMinutes": ${ReportWindowMinutes}, "scheduledTime": "<aws.scheduler.scheduled-time>"}'
 
 Outputs:
   CustomersTableName:

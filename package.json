@@ -21,6 +21,8 @@
     "seed": "tsx scripts/seed.ts",
     "change-price": "tsx scripts/change-price.ts",
     "schedule": "tsx scripts/schedule.ts",
+    "scenarios": "tsx scripts/run-scenarios.ts",
+    "check-reports": "tsx scripts/check-reports.ts",
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
@@ -32,7 +34,9 @@
   },
   "devDependencies": {
     "@aws-sdk/client-cloudformation": "^3.1189.0",
+    "@aws-sdk/client-cloudtrail": "^3.1189.0",
     "@aws-sdk/client-scheduler": "^3.1189.0",
+    "@aws-sdk/client-sfn": "^3.1189.0",
     "@eslint/js": "^10.0.1",
     "@types/aws-lambda": "^8.10.165",
     "@types/node": "^24.19.5",

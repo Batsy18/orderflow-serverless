@@ -38,6 +38,8 @@ describe('test-orders', () => {
     'T08-duplicate.json',
     'T09-stock-update.json',
     'E01-notification-failure.json',
+    'E03-race-a.json',
+    'E03-race-b.json',
   ])('%s passes validation (it is rejected later, if at all)', (name) => {
     expect(validateOrder(order(name)).errors).toEqual([]);
   });
@@ -60,6 +62,15 @@ describe('test-orders', () => {
     const t08 = order('T08-duplicate.json') as { orderId: string; items: unknown };
     expect(t08.orderId).toBe(t01.orderId);
     expect(t08.items).not.toEqual(t01.items);
+  });
+
+  it('E03: two different orders and customers, each wanting the single P300 in stock', () => {
+    const a = order('E03-race-a.json') as { orderId: string; customerId: string; items: unknown };
+    const b = order('E03-race-b.json') as { orderId: string; customerId: string; items: unknown };
+    expect(a.orderId).not.toBe(b.orderId);
+    expect(a.customerId).not.toBe(b.customerId);
+    expect(a.items).toEqual([{ productId: 'P300', quantity: 1 }]);
+    expect(b.items).toEqual(a.items);
   });
 
   it('has the totals listed in test-orders/README.md', () => {

@@ -214,6 +214,16 @@ describe('daily-report paths (every expression must return a value)', () => {
     });
   });
 
+  it('a scheduled run: the window ends at the planned time from EventBridge Scheduler', async () => {
+    const scheduledTime = '2026-12-14T14:05:00Z';
+    const { path, args } = await run({
+      ...scenario({ 'Build Report': buildResult([]) }),
+      input: { windowMinutes: 5, scheduledTime },
+    });
+    expect(path.at(-1)).toBe('Report Written');
+    expect(args['Build Report']).toEqual({ windowMinutes: 5, now: scheduledTime });
+  });
+
   it('an empty period: the report is still written, with the note', async () => {
     const { path, args, output } = await run(scenario({ 'Build Report': buildResult([]) }));
     expect(path).toEqual(['Build Report', 'Has Orders?', 'Put Report', 'Report Written']);

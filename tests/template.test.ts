@@ -79,7 +79,10 @@ describe('template.yaml', () => {
       ScheduleExpressionTimezone: 'Europe/Istanbul',
       State: { Ref: 'ReportScheduleState' },
       FlexibleTimeWindow: { Mode: 'OFF' },
-      Input: { 'Fn::Sub': '{"windowMinutes": ${ReportWindowMinutes}}' },
+      Input: {
+        'Fn::Sub':
+          '{"windowMinutes": ${ReportWindowMinutes}, "scheduledTime": "<aws.scheduler.scheduled-time>"}',
+      },
     });
     // The schedule name the scripts read must match the one the schedule gets.
     expect(template.Outputs.ReportScheduleName?.Value).toEqual(schedule?.Properties.Name);

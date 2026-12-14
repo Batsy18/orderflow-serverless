@@ -148,7 +148,7 @@ An **EventBridge Scheduler** schedule starts a second **Standard** workflow, whi
 
 ```mermaid
 flowchart LR
-    Sch[/"EventBridge Scheduler<br/>input { windowMinutes }"/] --> Build[Build Report]
+    Sch[/"EventBridge Scheduler<br/>input { windowMinutes, scheduledTime }"/] --> Build[Build Report]
     Build --> Has{Has Orders?}
     Has -->|yes| Put["Put Report<br/>direct S3 putObject"]
     Has -->|"no: add note"| Put
@@ -156,13 +156,13 @@ flowchart LR
     Build & Put -.->|unexpected error| Failed[[Report Failed]]
 ```
 
-| State          | Type                             | What it does                                                                                                                                                                                                      |
-| -------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Build Report   | Task (Lambda)                    | Queries the sparse `ByProcessedDate` index for each UTC day the window touches and counts the results. The window ends at the execution's start time, so a retried invocation reports on exactly the same period. |
-| Has Orders?    | **Choice**                       | Both branches write a report. An empty period gets the note `"No orders processed in this period"`: an empty report is still evidence that the system ran.                                                        |
-| Put Report     | Task (**direct S3** integration) | `arn:aws:states:::aws-sdk:s3:putObject`: Step Functions writes `reports/<yyyy-mm-dd>/report-<timestamp>.json` (`ContentType: application/json`) itself, without a Lambda. Retries transient S3 errors.            |
-| Report Written | **Succeed**                      | Output: bucket, report key, `hasOrders`, `totalProcessed`.                                                                                                                                                        |
-| Report Failed  | **Fail**                         | Any unexpected error (both tasks catch `States.ALL`).                                                                                                                                                             |
+| State          | Type                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build Report   | Task (Lambda)                    | Queries the sparse `ByProcessedDate` index for each UTC day the window touches and counts the results. The window ends at `scheduledTime`, the planned run time EventBridge Scheduler puts into the input (`<aws.scheduler.scheduled-time>`); consecutive planned times are exactly one period apart, so the windows neither overlap nor leave gaps. A manual run without it uses the execution's start time. Either way a retried invocation reports on exactly the same period. |
+| Has Orders?    | **Choice**                       | Both branches write a report. An empty period gets the note `"No orders processed in this period"`: an empty report is still evidence that the system ran.                                                                                                                                                                                                                                                                                                                        |
+| Put Report     | Task (**direct S3** integration) | `arn:aws:states:::aws-sdk:s3:putObject`: Step Functions writes `reports/<yyyy-mm-dd>/report-<timestamp>.json` (`ContentType: application/json`) itself, without a Lambda. Retries transient S3 errors.                                                                                                                                                                                                                                                                            |
+| Report Written | **Succeed**                      | Output: bucket, report key, `hasOrders`, `totalProcessed`.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Report Failed  | **Fail**                         | Any unexpected error (both tasks catch `States.ALL`).                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 **Period: demo vs. production.** The schedule and the window are template parameters, kept equal so consecutive reports neither overlap nor leave gaps:
 
@@ -216,6 +216,26 @@ npm run schedule -- off      # turn it off again afterwards
 
 `on`/`off` read the schedule and write it back with only `State` changed (an EventBridge Scheduler update replaces the whole schedule, so every other field is copied). The next `sam deploy` resets the state to the `ReportScheduleState` parameter, i.e. back to DISABLED, which is the safe default. A single report can also be produced without the schedule by starting the state machine by hand with input `{ "windowMinutes": 1440 }`.
 
+## Testing
+
+**Unit and contract tests** (`npm test`, Vitest, no AWS access needed):
+
+- `tests/domain/`: the pure business rules (validation, totals and discount, payment simulation, report summary and window).
+- `tests/functions/`: every Lambda handler against a mocked AWS SDK (conditional writes, transactions, idempotency).
+- `tests/state-machine.test.ts` and `tests/report-state-machine.test.ts`: contract tests between the ASL files, `template.yaml` and the code (every `${placeholder}` is substituted, every caught error is one the code throws, least-privilege policies), plus a small JSONata interpreter (`tests/helpers/asl-sim.ts`) that walks every path of both workflows and fails on any expression that would return nothing in Step Functions.
+- `tests/template.test.ts`: build settings, the schedule (EventBridge Scheduler, DISABLED by default) and parameters.
+- `tests/test-orders.test.ts`: every sample order does what `test-orders/README.md` promises.
+
+**Live scenarios** (T1–T10 and three extra scenarios) run against the deployed stack. **Results with input, expected and actual outcome: [docs/test-results.md](docs/test-results.md)**; console screenshots are listed in [docs/evidence/](docs/evidence/README.md).
+
+```sh
+npm run scenarios -- --clean   # empties the Orders table, resets the seed data, runs every scenario in order
+npm run check-reports          # T11: checks the scheduled reports written during the run (read-only)
+npm run scenarios -- --render-only   # rebuild docs/test-results.md from docs/test-results.json, no AWS calls
+```
+
+The runner uploads each file from `test-orders/` to `orders/incoming/`, finds the execution EventBridge started for it, waits for the result and compares the order record, its lines, duplicate events and the stock before and after with the expected values. It stops at the first failure. Without `--clean` it refuses to run if a scenario's order already exists. For T11, turn the schedule on before the run (`npm run schedule -- on`), leave it on until two more scheduled reports have run after the last scenario, run `npm run check-reports`, then turn it off again (`npm run schedule -- off`).
+
 ## Known limitations
 
 - **URL-encoded keys:** _Load Order_ uses the object key exactly as it arrives in the S3 event and does not URL-decode it, so file names with spaces or special characters (which S3 events may deliver encoded) are not supported. All sample files use plain names such as `T01-valid.json`.
@@ -242,6 +262,7 @@ npm run seed                              # insert the sample customers and prod
 npm run seed -- --reset                   # restore the sample data (stock and prices)
 npm run change-price -- P100 15000        # set a product's price, in cents
 npm run schedule -- status                # report schedule: status | on | off
+npm run scenarios -- --clean              # live test scenarios -> docs/test-results.md (see Testing)
 ```
 
 The SAM CLI collects telemetry by default. To turn it off, set `SAM_CLI_TELEMETRY=0` in your shell before running `sam` commands (PowerShell: `$env:SAM_CLI_TELEMETRY = "0"`).

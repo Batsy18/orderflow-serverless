@@ -5,13 +5,13 @@
   "States": {
     "Build Report": {
       "Type": "Task",
-      "Comment": "Query the ByProcessedDate index for the window ending at the execution's start time (stable across retries) and summarize it.",
+      "Comment": "Query the ByProcessedDate index and summarize the window. It ends at the schedule's planned time (scheduledTime, filled in by EventBridge Scheduler), so consecutive scheduled windows tile exactly; a manual run without it uses the execution's start time. Both are stable across retries.",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Arguments": {
         "FunctionName": "${BuildReportFunctionArn}",
         "Payload": {
           "windowMinutes": "{% $states.input.windowMinutes %}",
-          "now": "{% $states.context.Execution.StartTime %}"
+          "now": "{% $exists($states.input.scheduledTime) ? $states.input.scheduledTime : $states.context.Execution.StartTime %}"
         }
       },
       "Assign": {

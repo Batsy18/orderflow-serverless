@@ -1,0 +1,261 @@
+{
+  "stack": "orderflow-dev",
+  "region": "eu-north-1",
+  "cleaned": true,
+  "runStartedAt": "2026-12-14T15:42:33.850Z",
+  "runFinishedAt": "2026-12-14T15:43:40.368Z",
+  "results": [
+    {
+      "id": "T01",
+      "title": "Valid order",
+      "files": [
+        "T01-valid.json"
+      ],
+      "expected": "CONFIRMED; subtotal 54000, discount 5400, total 48600; 2 ITEM# rows; stock P100 -2, P200 -1",
+      "actual": "CONFIRMED; total 48600; payment SUCCEEDED (1 attempt(s)); notification SENT; 2 ITEM# row(s); stock P100 -2, P200 -1",
+      "pass": true,
+      "executions": [
+        "971868b0-5cfd-2df3-9288-fe655af06a93_36aa37e0-f76a-e835-9446-6ece45f9cc73"
+      ],
+      "note": "Order and its 2 lines are stored; the stock is taken in the same transaction.",
+      "failedChecks": []
+    },
+    {
+      "id": "T02",
+      "title": "Invalid order",
+      "files": [
+        "T02-invalid.json"
+      ],
+      "expected": "REJECTED / INVALID, stored under INVALID#T02-invalid.json; no stock change",
+      "actual": "REJECTED / INVALID; stock no change",
+      "pass": true,
+      "executions": [
+        "1ba4e48e-c137-9d9f-7a28-0a62a628a010_e589d69e-357d-cbd8-f125-e8262b459ec9"
+      ],
+      "note": "Validation errors: customerId: customerId is required; items[0].quantity: quantity must be a whole number 1-100; items[2].productId: duplicate productId P100 (also in items[0]); paymentMethod: paymentMethod must be one of CREDIT_CARD, DEBIT_CARD, WALLET",
+      "failedChecks": []
+    },
+    {
+      "id": "T03",
+      "title": "Insufficient stock",
+      "files": [
+        "T03-insufficient-stock.json"
+      ],
+      "expected": "REJECTED / OUT_OF_STOCK; payment never attempted; no stock change",
+      "actual": "REJECTED / OUT_OF_STOCK; stock no change",
+      "pass": true,
+      "executions": [
+        "fc76af79-9e71-6aaa-c386-4fad02c3d5b4_b40dd510-416b-274f-23c7-442b0cad4cac"
+      ],
+      "note": "P300 x2 requested, 1 in stock: rejected at the Map stock check, before payment.",
+      "failedChecks": []
+    },
+    {
+      "id": "T04",
+      "title": "Blocked customer",
+      "files": [
+        "T04-blocked-customer.json"
+      ],
+      "expected": "REJECTED / CUSTOMER_BLOCKED; payment never attempted; no stock change",
+      "actual": "REJECTED / CUSTOMER_BLOCKED; stock no change",
+      "pass": true,
+      "executions": [
+        "bc734090-5e0a-e7dd-e0c3-6f25a2cbbd02_6262dd3c-7d97-7f32-04b2-3f2235676427"
+      ],
+      "note": "CUST-666 is BLOCKED: rejected by the customer branch of the Parallel state.",
+      "failedChecks": []
+    },
+    {
+      "id": "T05",
+      "title": "Multi-item order",
+      "files": [
+        "T05-multi-item.json"
+      ],
+      "expected": "CONFIRMED; subtotal 126000, discount 12600, delivery 1500, total 114900; 3 ITEM# rows; stock P100 -3, P200 -1, P400 -1",
+      "actual": "CONFIRMED; total 114900; payment SUCCEEDED (1 attempt(s)); notification SENT; 3 ITEM# row(s); stock P100 -3, P200 -1, P400 -1",
+      "pass": true,
+      "executions": [
+        "a019efb9-2313-ede2-5acf-3bd187133ba9_070e9fa9-315d-146e-3df5-6be9e3650e30"
+      ],
+      "note": "The Map state ran one Check Item Availability iteration per line (3).",
+      "failedChecks": []
+    },
+    {
+      "id": "T06",
+      "title": "Temporary payment failure",
+      "files": [
+        "T06-temporary-payment-failure.json"
+      ],
+      "expected": "CONFIRMED after one retry: Process Payment scheduled 2 times, payment.attempts 2; total 12000; stock P100 -1",
+      "actual": "CONFIRMED; total 12000; payment SUCCEEDED (2 attempt(s)); notification SENT; 1 ITEM# row(s); stock P100 -1",
+      "pass": true,
+      "executions": [
+        "5261a617-1ab8-611b-2b8f-325870845d01_0a25c27d-649e-0c84-9868-97964b58c500"
+      ],
+      "note": "Execution history: Process Payment was scheduled 2 times (TemporaryPaymentError, then success after the 2 s retry interval).",
+      "failedChecks": []
+    },
+    {
+      "id": "T07",
+      "title": "Permanent payment failure",
+      "files": [
+        "T07-permanent-payment-failure.json"
+      ],
+      "expected": "REJECTED / PAYMENT_FAILED; payment FAILED after 1 attempt (no retry); no stock change",
+      "actual": "REJECTED / PAYMENT_FAILED; total 30000; payment FAILED (1 attempt(s)); stock no change",
+      "pass": true,
+      "executions": [
+        "ca4d6f61-fce2-aa1f-4378-b18c2bae8759_81460a65-f517-441e-e195-2b507ecc362c"
+      ],
+      "note": "PermanentPaymentError is not retried; the Catch records PAYMENT_FAILED.",
+      "failedChecks": []
+    },
+    {
+      "id": "T08",
+      "title": "Duplicate order (after T01)",
+      "files": [
+        "T08-duplicate.json"
+      ],
+      "expected": "DUPLICATE_IGNORED: ORD-1001 unchanged (status, total, payment); one new DUP# row; no second payment; no stock change",
+      "actual": "DUPLICATE_IGNORED (+1 DUP# row); existing ORD-1001 unchanged: CONFIRMED; total 48600; payment SUCCEEDED (1 attempt(s)); notification SENT; 2 ITEM# row(s); stock no change",
+      "pass": true,
+      "executions": [
+        "852274b2-c7f3-4e2a-ac71-66dbd7557305_8a64d4bf-f360-c2ee-826a-fc4cc86960a6"
+      ],
+      "note": "Same orderId as T01 with different content (P100 x5). META still CONFIRMED, total 48600, payment.attempts 1.",
+      "failedChecks": []
+    },
+    {
+      "id": "T09",
+      "title": "Successful order updates stock",
+      "files": [
+        "T09-stock-update.json"
+      ],
+      "expected": "CONFIRMED; total 55500 (60000 - 6000 + 1500 express); stock P400 -1",
+      "actual": "CONFIRMED; total 55500; payment SUCCEEDED (1 attempt(s)); notification SENT; 1 ITEM# row(s); stock P400 -1",
+      "pass": true,
+      "executions": [
+        "bc61fc70-ab06-9536-2813-cb6eb2b34300_db8fd143-b58a-eba1-252d-f3694f8715d5"
+      ],
+      "note": "P400 stock 9 -> 8.",
+      "failedChecks": []
+    },
+    {
+      "id": "E01",
+      "title": "Notification failure (extra)",
+      "files": [
+        "E01-notification-failure.json"
+      ],
+      "expected": "CONFIRMED with notificationStatus FAILED; payment not repeated (1 attempt); stock P100 -1",
+      "actual": "CONFIRMED; total 12000; payment SUCCEEDED (1 attempt(s)); notification FAILED; 1 ITEM# row(s); stock P100 -1",
+      "pass": true,
+      "executions": [
+        "2ee23f92-00ab-d552-a646-635cb9fd8d90_8ec6cb10-c0a4-f400-530e-39f2c7121ebf"
+      ],
+      "note": "Send Notification failed twice; Mark Notification Failed (direct DynamoDB) ran.",
+      "failedChecks": []
+    },
+    {
+      "id": "E02",
+      "title": "Broken JSON file (extra)",
+      "files": [
+        "E02-broken-json.json"
+      ],
+      "expected": "REJECTED / INVALID via the Load Order catch, stored under INVALID#E02-broken-json.json",
+      "actual": "REJECTED / INVALID; stock no change",
+      "pass": true,
+      "executions": [
+        "ac722c30-07d5-108a-5daf-bad2bb0a069a_dd8c628f-fa5e-9b37-6ad1-68e913b2d139"
+      ],
+      "note": "Load Order error: orders/incoming/E02-broken-json.json is not valid JSON",
+      "failedChecks": []
+    },
+    {
+      "id": "T10",
+      "title": "Price change after completion",
+      "files": [
+        "(no file: change-price P100 15000, then restore 12000)"
+      ],
+      "expected": "ORD-1001 keeps unitPriceAtPurchase 12000 on ITEM#P100 and totalAmount 48600",
+      "actual": "P100 12000 -> 15000; ORD-1001 ITEM#P100 12000, total 48600; price restored to 12000",
+      "pass": true,
+      "executions": [],
+      "note": "The confirmed order keeps the price captured at purchase time (Varsayımlar #9).",
+      "failedChecks": []
+    },
+    {
+      "id": "E03",
+      "title": "Two customers, last item, same time (extra)",
+      "files": [
+        "E03-race-a.json",
+        "E03-race-b.json"
+      ],
+      "expected": "exactly one CONFIRMED; the other REJECTED (OUT_OF_STOCK, or OUT_OF_STOCK_AT_COMMIT with a refund); P300 ends at 0, never below",
+      "actual": "ORD-1301: REJECTED / OUT_OF_STOCK_AT_COMMIT; total 4500; payment REFUNDED (1 attempt(s)); stock P300 -1 | ORD-1302: CONFIRMED; total 4500; payment SUCCEEDED (1 attempt(s)); notification SENT; 1 ITEM# row(s); stock P300 -1",
+      "pass": true,
+      "executions": [
+        "a0288ebd-336f-b545-d4cb-dc1747b9870c_c53ef196-21aa-c591-45fa-ddd2a6b7ca61",
+        "23979138-af28-1459-481d-d1f7c4e60e35_5610a35a-0700-04fb-78ae-903bbe18d719"
+      ],
+      "note": "Path taken: both passed the stock check; the losing transaction failed its condition, the payment was refunded (saga compensation).",
+      "failedChecks": []
+    }
+  ],
+  "stoppedEarly": false,
+  "lastProcessedAt": "2026-12-14T15:43:39.895Z",
+  "t11": {
+    "checkedAt": "2026-12-14T15:52:46.073Z",
+    "reports": [
+      {
+        "executionName": "d76b200f-601f-42fc-9401-f13c9d55f5e0",
+        "startDate": "2026-12-14T15:47:06.323Z",
+        "scheduledTime": "2026-12-14T15:46:40Z",
+        "status": "SUCCEEDED",
+        "reportKey": "reports/2026-12-14/report-2026-12-14T15-46-40.000Z.json",
+        "periodStart": "2026-12-14T15:41:40.000Z",
+        "periodEnd": "2026-12-14T15:46:40.000Z",
+        "totals": {
+          "totalProcessed": 12,
+          "confirmed": 6,
+          "rejected": 6,
+          "duplicatesIgnored": 1,
+          "totalRevenue": 247500
+        },
+        "startedBy": "role orderflow-dev-DailyReportStateMachineReportSchedule-pCbfkUgIy4oo"
+      },
+      {
+        "executionName": "d76b2010-8c1f-42fc-9401-f13c9d55f5e0",
+        "startDate": "2026-12-14T15:52:06.339Z",
+        "scheduledTime": "2026-12-14T15:51:40Z",
+        "status": "SUCCEEDED",
+        "reportKey": "reports/2026-12-14/report-2026-12-14T15-51-40.000Z.json",
+        "periodStart": "2026-12-14T15:46:40.000Z",
+        "periodEnd": "2026-12-14T15:51:40.000Z",
+        "totals": {
+          "totalProcessed": 0,
+          "confirmed": 0,
+          "rejected": 0,
+          "duplicatesIgnored": 0,
+          "totalRevenue": 0
+        }
+      }
+    ],
+    "sum": {
+      "totalProcessed": 12,
+      "confirmed": 6,
+      "rejected": 6,
+      "duplicatesIgnored": 1,
+      "totalRevenue": 247500
+    },
+    "runTotals": {
+      "totalProcessed": 12,
+      "confirmed": 6,
+      "rejected": 6,
+      "duplicatesIgnored": 1,
+      "totalRevenue": 247500
+    },
+    "coverageProblems": [],
+    "pass": true,
+    "cloudTrailNote": "1 of 2 executions found; the \"Started by\" column shows the caller of StartExecution."
+  }
+}

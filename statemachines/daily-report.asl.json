@@ -1,0 +1,109 @@
+{
+  "Comment": "Scheduled report: summarize every order that reached a final state in the last windowMinutes and write the JSON to S3 under reports/ (which the order rule never matches). An empty period still produces a report, with a note. Only unexpected errors end in Fail (Report Failed).",
+  "QueryLanguage": "JSONata",
+  "StartAt": "Build Report",
+  "States": {
+    "Build Report": {
+      "Type": "Task",
+      "Comment": "Query the ByProcessedDate index for the window ending at the execution's start time (stable across retries) and summarize it.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "FunctionName": "${BuildReportFunctionArn}",
+        "Payload": {
+          "windowMinutes": "{% $states.input.windowMinutes %}",
+          "now": "{% $states.context.Execution.StartTime %}"
+        }
+      },
+      "Assign": {
+        "report": "{% $states.result.Payload.report %}",
+        "reportKey": "{% $states.result.Payload.reportKey %}",
+        "hasOrders": "{% $states.result.Payload.hasOrders %}"
+      },
+      "Output": "{% $states.result.Payload %}",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Assign": {
+            "failure": "{% $states.errorOutput %}"
+          },
+          "Next": "Report Failed"
+        }
+      ],
+      "Next": "Has Orders?"
+    },
+    "Has Orders?": {
+      "Type": "Choice",
+      "Comment": "Both branches write a report: an empty period is evidence that the system ran (Varsayımlar #12).",
+      "Choices": [
+        {
+          "Condition": "{% $hasOrders %}",
+          "Assign": {
+            "reportBody": "{% $report %}"
+          },
+          "Next": "Put Report"
+        },
+        {
+          "Condition": "{% $not($hasOrders) %}",
+          "Assign": {
+            "reportBody": "{% $merge([$report, { 'note': 'No orders processed in this period' }]) %}"
+          },
+          "Next": "Put Report"
+        }
+      ]
+    },
+    "Put Report": {
+      "Type": "Task",
+      "Comment": "Direct S3 SDK integration (no Lambda): Step Functions calls s3:PutObject itself. Retries transient S3 errors; States.TaskFailed is retried too because the exact error names of SDK integrations are not guaranteed. Body is the report object, not a string: Step Functions serializes it as JSON, while a string would be stored as a quoted, escaped JSON string.",
+      "Resource": "arn:aws:states:::aws-sdk:s3:putObject",
+      "Arguments": {
+        "Bucket": "${DataBucketName}",
+        "Key": "{% $reportKey %}",
+        "ContentType": "application/json",
+        "Body": "{% $reportBody %}"
+      },
+      "Output": "{% { 'bucket': '${DataBucketName}', 'reportKey': $reportKey, 'hasOrders': $hasOrders, 'totalProcessed': $reportBody.totalProcessed } %}",
+      "Retry": [
+        {
+          "ErrorEquals": ["S3.S3Exception", "S3.SdkClientException", "States.TaskFailed"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Assign": {
+            "failure": "{% $states.errorOutput %}"
+          },
+          "Next": "Report Failed"
+        }
+      ],
+      "Next": "Report Written"
+    },
+    "Report Written": {
+      "Type": "Succeed"
+    },
+    "Report Failed": {
+      "Type": "Fail",
+      "Comment": "Unexpected system error (shown red in the console); no report is written for this run. Error/Cause fall back to fixed text: a Fail state whose expression returns nothing would itself fail.",
+      "Error": "{% $exists($failure.Error) ? $failure.Error : 'States.Unknown' %}",
+      "Cause": "{% $exists($failure.Cause) ? $failure.Cause : 'No cause reported' %}"
+    }
+  }
+}

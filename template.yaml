@@ -17,6 +17,20 @@ Parameters:
     Description: >-
       State of the EventBridge Scheduler schedule that starts the report workflow.
       Keep it DISABLED except during a test or the demo.
+  ReportScheduleExpression:
+    Type: String
+    Default: rate(5 minutes)
+    Description: >-
+      When the report workflow runs (EventBridge Scheduler expression, Europe/Istanbul time).
+      Demo: rate(5 minutes) with ReportWindowMinutes 5. Production: cron(0 23 * * ? *)
+      (every day at 23:00) with ReportWindowMinutes 1440 (Varsayimlar #11).
+  ReportWindowMinutes:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: >-
+      How many minutes back each scheduled report looks (5 for the demo, 1440 = 24 h in production).
+      Keep it equal to the schedule period so consecutive reports neither overlap nor leave gaps.
 
 # Defaults shared by every AWS::Serverless::Function in this template.
 Globals:
@@ -557,6 +571,77 @@ Resources:
                 key: $.detail.object.key
               InputTemplate: '{"bucket": "<bucket>", "key": "<key>"}'
 
+  # ---------------------------------------------------------------------------
+  # Report workflow (Phase 4): Standard state machine (ADR #5) started by an EventBridge
+  # Scheduler schedule. It writes under reports/, which the order rule above never matches.
+  # ---------------------------------------------------------------------------
+  DailyReportLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/vendedlogs/states/orderflow-${Stage}-daily-report
+      RetentionInDays: 14
+
+  DailyReportStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachines/daily-report.asl.json
+      DefinitionSubstitutions:
+        BuildReportFunctionArn: !GetAtt BuildReportFunction.Arn
+        DataBucketName: !Ref DataBucket
+      Logging:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt DailyReportLogGroup.Arn
+      Tracing:
+        Enabled: true
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref BuildReportFunction
+        # Put Report: direct S3 integration. Only PutObject, and only under reports/ (the
+        # S3WritePolicy template would allow more actions on the whole bucket).
+        - Statement:
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub ${DataBucket.Arn}/reports/*
+        # Log delivery and X-Ray: AWS only accepts Resource "*" for these actions
+        # (documented exception to least privilege for Step Functions logging/tracing).
+        - Statement:
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+                - xray:PutTraceSegments
+                - xray:PutTelemetryRecords
+                - xray:GetSamplingRules
+                - xray:GetSamplingTargets
+              Resource: '*'
+      Events:
+        ReportSchedule:
+          # ScheduleV2 = EventBridge Scheduler (not a legacy scheduled EventBridge rule). SAM creates
+          # an AWS::Scheduler::Schedule plus an IAM role that may only start this state machine.
+          Type: ScheduleV2
+          Properties:
+            Name: !Sub orderflow-${Stage}-report
+            Description: Starts the report workflow. Deployed DISABLED; npm run schedule -- on|off.
+            ScheduleExpression: !Ref ReportScheduleExpression
+            ScheduleExpressionTimezone: Europe/Istanbul
+            # Every deploy resets the state to this parameter (DISABLED by default).
+            State: !Ref ReportScheduleState
+            FlexibleTimeWindow:
+              Mode: 'OFF'
+            Input: !Sub '{"windowMinutes": ${ReportWindowMinutes}}'
+
 Outputs:
   CustomersTableName:
     Description: DynamoDB table with customers (PK customerId).
@@ -573,8 +658,9 @@ Outputs:
   DataBucketName:
     Description: S3 bucket for order files (orders/incoming/) and reports (reports/).
     Value: !Ref DataBucket
-  # TODO(Phase 4): remove this output once ReportScheduleState is wired to the EventBridge
-  # Scheduler's State property. It only exists so cfn-lint does not flag the parameter as unused.
-  ReportScheduleState:
-    Description: Placeholder echo of the ReportScheduleState parameter.
-    Value: !Ref ReportScheduleState
+  DailyReportStateMachineArn:
+    Description: State machine that writes one report to reports/ in the data bucket.
+    Value: !Ref DailyReportStateMachine
+  ReportScheduleName:
+    Description: EventBridge Scheduler schedule (default group) that starts the report workflow.
+    Value: !Sub orderflow-${Stage}-report

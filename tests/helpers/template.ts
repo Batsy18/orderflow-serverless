@@ -59,8 +59,9 @@ export interface Resource {
 }
 export interface Template {
   Globals: { Function: Record<string, unknown> };
-  Parameters: Record<string, { Default?: string }>;
+  Parameters: Record<string, { Type?: string; Default?: string | number; MinValue?: number }>;
   Resources: Record<string, Resource>;
+  Outputs: Record<string, { Value: unknown }>;
 }
 
 export function loadTemplate(): Template {

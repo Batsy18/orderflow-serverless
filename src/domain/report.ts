@@ -1,6 +1,9 @@
 import { DUP_SK_PREFIX, type Cents } from '../lib/types';
 
+/** Added by the report workflow's "Has Orders?" Choice for an empty period (Varsayımlar #12). */
 export const NO_ORDERS_NOTE = 'No orders processed in this period';
+
+export const REPORTS_PREFIX = 'reports/';
 
 export interface ReportWindow {
   start: string;
@@ -47,6 +50,7 @@ export interface Report {
   totalRevenue: Cents;
   currency: 'USD';
   amountsIn: 'cents';
+  /** Only on an empty period; set by the state machine, not by summarizeOrders. */
   note?: string;
 }
 
@@ -74,7 +78,7 @@ export function summarizeOrders(
     }
   }
 
-  const report: Report = {
+  return {
     periodStart: period.start,
     periodEnd: period.end,
     generatedAt,
@@ -87,6 +91,16 @@ export function summarizeOrders(
     currency: 'USD',
     amountsIn: 'cents',
   };
-  if (confirmed + rejected + duplicatesIgnored === 0) report.note = NO_ORDERS_NOTE;
-  return report;
+}
+
+/** True when anything reached a final state in the period, duplicates included. */
+export const hasOrders = (report: Report): boolean =>
+  report.totalProcessed + report.duplicatesIgnored > 0;
+
+/**
+ * S3 key of a report: reports/<yyyy-mm-dd>/report-<periodEnd>.json, with the UTC date (the same
+ * calendar as the processedDate index) and ':' replaced so the key is safe for every tool.
+ */
+export function reportKey(periodEnd: string): string {
+  return `${REPORTS_PREFIX}${periodEnd.slice(0, 10)}/report-${periodEnd.replace(/:/g, '-')}.json`;
 }

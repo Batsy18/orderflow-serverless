@@ -64,4 +64,38 @@ describe('template.yaml', () => {
   it('keeps the report schedule DISABLED by default', () => {
     expect(template.Parameters.ReportScheduleState?.Default).toBe('DISABLED');
   });
+
+  it('starts the report workflow from an EventBridge Scheduler schedule (ScheduleV2)', () => {
+    const events = template.Resources.DailyReportStateMachine?.Properties?.Events as Record<
+      string,
+      { Type: string; Properties: Record<string, unknown> }
+    >;
+    expect(Object.values(events)).toHaveLength(1);
+    const schedule = events.ReportSchedule;
+    expect(schedule?.Type).toBe('ScheduleV2');
+    expect(schedule?.Properties).toMatchObject({
+      Name: { 'Fn::Sub': 'orderflow-${Stage}-report' },
+      ScheduleExpression: { Ref: 'ReportScheduleExpression' },
+      ScheduleExpressionTimezone: 'Europe/Istanbul',
+      State: { Ref: 'ReportScheduleState' },
+      FlexibleTimeWindow: { Mode: 'OFF' },
+      Input: { 'Fn::Sub': '{"windowMinutes": ${ReportWindowMinutes}}' },
+    });
+    // The schedule name the scripts read must match the one the schedule gets.
+    expect(template.Outputs.ReportScheduleName?.Value).toEqual(schedule?.Properties.Name);
+  });
+
+  it('defaults to the demo setting: every 5 minutes, looking back 5 minutes', () => {
+    expect(template.Parameters.ReportScheduleExpression?.Default).toBe('rate(5 minutes)');
+    expect(template.Parameters.ReportWindowMinutes).toMatchObject({
+      Type: 'Number',
+      Default: 5,
+      MinValue: 1,
+    });
+  });
+
+  it('no longer has the Phase 0 placeholder output for ReportScheduleState', () => {
+    expect(template.Outputs).not.toHaveProperty('ReportScheduleState');
+    expect(template.Outputs).toHaveProperty('DailyReportStateMachineArn');
+  });
 });

@@ -142,6 +142,80 @@ Every Lambda task also retries the transient Lambda service errors (`Lambda.Serv
 
 In JSONata mode a field whose expression returns nothing (for example `$order.simulation` on an order without a `simulation` block) fails the state with `States.QueryEvaluationError` instead of being left out. Payloads that carry optional values are therefore built as a single JSONata object expression, which drops undefined keys. `tests/state-machine.test.ts` walks every path through the workflow with stubbed task results and fails on any expression that returns nothing.
 
+### Scheduled reporting (`statemachines/daily-report.asl.json`)
+
+An **EventBridge Scheduler** schedule starts a second **Standard** workflow, which summarizes every order that reached a final state in the last `windowMinutes` and writes the summary to S3 as JSON.
+
+```mermaid
+flowchart LR
+    Sch[/"EventBridge Scheduler<br/>input { windowMinutes }"/] --> Build[Build Report]
+    Build --> Has{Has Orders?}
+    Has -->|yes| Put["Put Report<br/>direct S3 putObject"]
+    Has -->|"no: add note"| Put
+    Put --> Done([Report Written])
+    Build & Put -.->|unexpected error| Failed[[Report Failed]]
+```
+
+| State          | Type                             | What it does                                                                                                                                                                                                      |
+| -------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build Report   | Task (Lambda)                    | Queries the sparse `ByProcessedDate` index for each UTC day the window touches and counts the results. The window ends at the execution's start time, so a retried invocation reports on exactly the same period. |
+| Has Orders?    | **Choice**                       | Both branches write a report. An empty period gets the note `"No orders processed in this period"`: an empty report is still evidence that the system ran.                                                        |
+| Put Report     | Task (**direct S3** integration) | `arn:aws:states:::aws-sdk:s3:putObject`: Step Functions writes `reports/<yyyy-mm-dd>/report-<timestamp>.json` (`ContentType: application/json`) itself, without a Lambda. Retries transient S3 errors.            |
+| Report Written | **Succeed**                      | Output: bucket, report key, `hasOrders`, `totalProcessed`.                                                                                                                                                        |
+| Report Failed  | **Fail**                         | Any unexpected error (both tasks catch `States.ALL`).                                                                                                                                                             |
+
+**Period: demo vs. production.** The schedule and the window are template parameters, kept equal so consecutive reports neither overlap nor leave gaps:
+
+| Setting               | `ReportScheduleExpression` | `ReportWindowMinutes` | Meaning                                                         |
+| --------------------- | -------------------------- | --------------------- | --------------------------------------------------------------- |
+| Demo (default)        | `rate(5 minutes)`          | `5`                   | A report every 5 minutes, covering the last 5 minutes.          |
+| Production (intended) | `cron(0 23 * * ? *)`       | `1440`                | Every day at 23:00 Europe/Istanbul, covering the last 24 hours. |
+
+Production deploys with `sam deploy --parameter-overrides ReportScheduleExpression="cron(0 23 * * ? *)" ReportWindowMinutes=1440`. The schedule runs in the `Europe/Istanbul` time zone. Report keys and the index use UTC dates.
+
+**Report fields** (amounts in integer cents):
+
+| Field                      | Meaning                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------- |
+| `periodStart`, `periodEnd` | The window (ISO 8601, UTC).                                                            |
+| `generatedAt`              | When the report was built.                                                             |
+| `totalProcessed`           | Orders that reached a final state: `confirmed + rejected`.                             |
+| `confirmed`, `rejected`    | Counts per outcome; `rejectionsByReason` breaks rejections down (`OUT_OF_STOCK`, ...). |
+| `duplicatesIgnored`        | Resubmitted order IDs (counted separately, not part of `totalProcessed` or revenue).   |
+| `totalRevenue`             | Sum of `totalAmount` over **confirmed** orders only.                                   |
+| `currency`, `amountsIn`    | Always `USD` and `cents`.                                                              |
+| `note`                     | Only on an empty period.                                                               |
+
+Sample (an example of the format, not a real run):
+
+```json
+{
+  "periodStart": "2026-12-13T14:05:00.123Z",
+  "periodEnd": "2026-12-14T14:05:00.123Z",
+  "generatedAt": "2026-12-14T14:05:01.456Z",
+  "totalProcessed": 3,
+  "confirmed": 2,
+  "rejected": 1,
+  "rejectionsByReason": { "OUT_OF_STOCK": 1 },
+  "duplicatesIgnored": 1,
+  "totalRevenue": 84000,
+  "currency": "USD",
+  "amountsIn": "cents"
+}
+```
+
+**Why a report never starts the order workflow:** reports are written under `reports/`, and the order rule only matches keys under `orders/incoming/` ending in `.json` (see the trigger section above). The state machine's role may only call `s3:PutObject` on `<bucket>/reports/*`, so it cannot write anywhere else either.
+
+**Turning the schedule on and off.** The schedule is deployed **DISABLED** (`ReportScheduleState` parameter) and enabled only for a test or the demo:
+
+```sh
+npm run schedule -- status   # read-only: state, expression, time zone, input
+npm run schedule -- on       # start producing a report every period
+npm run schedule -- off      # turn it off again afterwards
+```
+
+`on`/`off` read the schedule and write it back with only `State` changed (an EventBridge Scheduler update replaces the whole schedule, so every other field is copied). The next `sam deploy` resets the state to the `ReportScheduleState` parameter, i.e. back to DISABLED, which is the safe default. A single report can also be produced without the schedule by starting the state machine by hand with input `{ "windowMinutes": 1440 }`.
+
 ## Known limitations
 
 - **URL-encoded keys:** _Load Order_ uses the object key exactly as it arrives in the S3 event and does not URL-decode it, so file names with spaces or special characters (which S3 events may deliver encoded) are not supported. All sample files use plain names such as `T01-valid.json`.
@@ -167,8 +241,11 @@ After the stack is deployed (profile selected with `AWS_PROFILE`):
 npm run seed                              # insert the sample customers and products (skips existing items)
 npm run seed -- --reset                   # restore the sample data (stock and prices)
 npm run change-price -- P100 15000        # set a product's price, in cents
+npm run schedule -- status                # report schedule: status | on | off
 ```
 
 The SAM CLI collects telemetry by default. To turn it off, set `SAM_CLI_TELEMETRY=0` in your shell before running `sam` commands (PowerShell: `$env:SAM_CLI_TELEMETRY = "0"`).
+
+**Troubleshooting:** if `sam deploy` (CreateChangeSet) fails with `S3 error: Access Denied`, the `aws login` session is stale: CloudFormation can no longer read the packaged template from S3 on your behalf, even though your own S3 calls still work. Run `aws login --profile <your-profile>` again and retry.
 
 Originally built as Assignment 3 for SE 4458 at Yaşar University.

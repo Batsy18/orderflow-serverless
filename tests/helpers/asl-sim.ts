@@ -57,6 +57,7 @@ const context = {
   Execution: {
     Id: 'arn:aws:states:eu-north-1:000000000000:execution:sm:exec-1',
     Name: 'exec-1',
+    StartTime: '2026-12-14T14:05:00.123Z',
   },
 };
 

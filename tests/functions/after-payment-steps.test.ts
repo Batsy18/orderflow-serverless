@@ -1,6 +1,5 @@
 import { PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { NO_ORDERS_NOTE } from '../../src/domain/report';
 import { handler as buildReport } from '../../src/functions/build-report/handler';
 import { handler as recordRejection } from '../../src/functions/record-rejection/handler';
 import { handler as refundPayment } from '../../src/functions/refund-payment/handler';
@@ -165,7 +164,7 @@ describe('build-report', () => {
       KeyConditionExpression: 'processedDate = :date AND processedAt BETWEEN :start AND :end',
     });
     expect(result.hasOrders).toBe(true);
-    expect(result.reportKey).toBe('reports/2026-12-14T00-02-00.000Z.json');
+    expect(result.reportKey).toBe('reports/2026-12-14/report-2026-12-14T00-02-00.000Z.json');
     expect(result.report).toMatchObject({
       totalProcessed: 2,
       confirmed: 1,
@@ -176,11 +175,12 @@ describe('build-report', () => {
     });
   });
 
-  it('produces an empty report with a note when nothing happened', async () => {
+  it('produces a zero report with hasOrders false when nothing happened', async () => {
     ddbMock.on(QueryCommand).resolves({ Items: [] });
     const result = await buildReport({ windowMinutes: 5, now: '2026-12-13T10:05:00.000Z' });
     expect(result.hasOrders).toBe(false);
-    expect(result.report.note).toBe(NO_ORDERS_NOTE);
+    expect(result.report).toMatchObject({ totalProcessed: 0, totalRevenue: 0 });
+    expect(result.reportKey).toBe('reports/2026-12-13/report-2026-12-13T10-05-00.000Z.json');
   });
 
   it('rejects an invalid "now"', async () => {

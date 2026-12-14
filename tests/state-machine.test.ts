@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { calculateTotal } from '../src/domain/calculate-total';
 import { validateOrder } from '../src/domain/validate-order';
 import * as errors from '../src/lib/errors';
+import { allStates, loadAsl, placeholdersOf } from './helpers/asl';
 import { runPath, type Scenario, type TaskOutcome } from './helpers/asl-sim';
 import { loadTemplate } from './helpers/template';
 
@@ -11,46 +12,13 @@ import { loadTemplate } from './helpers/template';
 // it catches typos (an error name nobody throws, a placeholder SAM never fills, a missing
 // IAM permission) before a deployment does.
 
-interface State {
-  Type: string;
-  Next?: string;
-  Default?: string;
-  End?: boolean;
-  Resource?: string;
-  Arguments?: Record<string, unknown>;
-  Assign?: Record<string, unknown>;
-  Choices?: { Condition: string; Next: string; Assign?: Record<string, unknown> }[];
-  Retry?: { ErrorEquals: string[] }[];
-  Catch?: { ErrorEquals: string[]; Next: string; Assign?: Record<string, unknown> }[];
-  Branches?: Machine[];
-  ItemProcessor?: Machine;
-  ItemSelector?: Record<string, unknown>;
-  MaxConcurrency?: number;
-}
-interface Machine {
-  StartAt: string;
-  States: Record<string, State>;
-}
-
-const aslText = readFileSync(
-  new URL('../statemachines/order-processing.asl.json', import.meta.url),
-  'utf8',
-);
-const asl = JSON.parse(aslText) as Machine & { QueryLanguage: string };
+const { text: aslText, asl } = loadAsl('order-processing.asl.json');
 const template = loadTemplate();
 const machineProps = template.Resources.OrderProcessingStateMachine?.Properties as {
   DefinitionSubstitutions: Record<string, unknown>;
   Policies: Record<string, { FunctionName?: unknown; TableName?: unknown }>[];
 };
 
-/** Every state, with the machine (scope) it belongs to. */
-function allStates(machine: Machine): { name: string; state: State; scope: Machine }[] {
-  return Object.entries(machine.States).flatMap(([name, state]) => [
-    { name, state, scope: machine },
-    ...(state.Branches ?? []).flatMap(allStates),
-    ...(state.ItemProcessor ? allStates(state.ItemProcessor) : []),
-  ]);
-}
 const states = allStates(asl);
 const top = asl.States;
 
@@ -62,8 +30,7 @@ describe('order-processing ASL contract', () => {
   });
 
   it('every ${placeholder} is a DefinitionSubstitution and every substitution is used', () => {
-    const placeholders = new Set([...aslText.matchAll(/\$\{(\w+)\}/g)].map((m) => m[1]));
-    expect([...placeholders].sort()).toEqual(
+    expect(placeholdersOf(aslText)).toEqual(
       Object.keys(machineProps.DefinitionSubstitutions).sort(),
     );
   });

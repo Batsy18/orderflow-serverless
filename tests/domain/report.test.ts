@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NO_ORDERS_NOTE, reportWindow, summarizeOrders } from '../../src/domain/report';
+import { hasOrders, reportKey, reportWindow, summarizeOrders } from '../../src/domain/report';
 
 const period = { start: '2026-12-13T10:00:00.000Z', end: '2026-12-13T10:05:00.000Z' };
 const generatedAt = '2026-12-13T10:05:01.000Z';
@@ -56,16 +56,24 @@ describe('summarizeOrders', () => {
     });
   });
 
-  it('still produces a report, with a note, when nothing was processed', () => {
-    expect(summarizeOrders([], period, generatedAt)).toMatchObject({
+  it('still produces a zero report when nothing was processed (the workflow adds the note)', () => {
+    const report = summarizeOrders([], period, generatedAt);
+    expect(report).toMatchObject({
       totalProcessed: 0,
       confirmed: 0,
       rejected: 0,
       duplicatesIgnored: 0,
       totalRevenue: 0,
       rejectionsByReason: {},
-      note: NO_ORDERS_NOTE,
     });
+    expect(report).not.toHaveProperty('note');
+    expect(hasOrders(report)).toBe(false);
+  });
+
+  it('counts a period with only duplicates as having orders', () => {
+    const report = summarizeOrders([{ SK: 'DUP#t#e1' }], period, generatedAt);
+    expect(report.totalProcessed).toBe(0);
+    expect(hasOrders(report)).toBe(true);
   });
 
   it('ignores records that are not in a final state', () => {
@@ -76,5 +84,17 @@ describe('summarizeOrders', () => {
     );
     expect(report.totalProcessed).toBe(0);
     expect(report.totalRevenue).toBe(0);
+  });
+});
+
+describe('reportKey', () => {
+  it('files the report under its UTC date, with a colon-free timestamp', () => {
+    expect(reportKey('2026-12-14T14:05:00.123Z')).toBe(
+      'reports/2026-12-14/report-2026-12-14T14-05-00.123Z.json',
+    );
+  });
+
+  it('never produces a key the order rule would match', () => {
+    expect(reportKey('2026-12-14T14:05:00.123Z').startsWith('orders/incoming/')).toBe(false);
   });
 });

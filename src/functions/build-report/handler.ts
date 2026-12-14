@@ -1,18 +1,28 @@
 import { QueryCommand } from '@aws-sdk/lib-dynamodb';
-import { reportWindow, summarizeOrders, type Report, type ReportRecord } from '../../domain/report';
+import {
+  hasOrders,
+  reportKey,
+  reportWindow,
+  summarizeOrders,
+  type Report,
+  type ReportRecord,
+} from '../../domain/report';
 import { getDocumentClient, requireEnv } from '../../lib/dynamo';
 import { logger, startInvocation } from '../../lib/logger';
 
 // Step 12 (report workflow): read everything that reached a final state in the window from the
 // sparse ByProcessedDate index, summarize it, and hand the JSON to the state machine, which
-// writes it to S3 itself (direct S3 integration, Phase 4).
+// writes it to S3 itself (direct S3 putObject integration, no Lambda). The empty-period note is
+// added there too, on the "Has Orders?" Choice's empty branch.
 
-export const REPORTS_PREFIX = 'reports/';
 export const PROCESSED_DATE_INDEX = 'ByProcessedDate';
 
 export interface BuildReportInput {
   windowMinutes: number;
-  /** End of the window (ISO). Defaults to now; the state machine can pass its start time. */
+  /**
+   * End of the window (ISO). Defaults to now; the state machine passes the execution's start
+   * time, so a retried invocation reports on exactly the same window.
+   */
   now?: string;
 }
 
@@ -52,12 +62,11 @@ export const handler = async (event: BuildReportInput): Promise<BuildReportOutpu
   }
 
   const report = summarizeOrders(records, window, new Date().toISOString());
-  const reportKey = `${REPORTS_PREFIX}${window.end.replace(/:/g, '-')}.json`;
-  const hasOrders = report.note === undefined;
+  const output = { report, reportKey: reportKey(window.end), hasOrders: hasOrders(report) };
   logger.info('Report built', {
-    reportKey,
+    reportKey: output.reportKey,
     totalProcessed: report.totalProcessed,
     duplicatesIgnored: report.duplicatesIgnored,
   });
-  return { report, reportKey, hasOrders };
+  return output;
 };

@@ -1,11 +1,34 @@
 {
   "name": "orderflow-serverless",
   "version": "0.1.0",
-  "description": "Event-driven serverless order processing on AWS with Step Functions, DynamoDB, S3, EventBridge and AWS SAM.",
+  "description": "Event-driven serverless order processing on AWS: S3 + EventBridge trigger Step Functions workflows (Parallel, Map, Retry/Catch, saga compensation) with idempotent DynamoDB transactions, scheduled S3 reports, deployed with AWS SAM.",
   "private": true,
   "type": "module",
   "license": "MIT",
   "author": "Mustafa Batu Demir",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Batsy18/orderflow-serverless.git"
+  },
+  "homepage": "https://github.com/Batsy18/orderflow-serverless#readme",
+  "bugs": {
+    "url": "https://github.com/Batsy18/orderflow-serverless/issues"
+  },
+  "keywords": [
+    "aws",
+    "serverless",
+    "step-functions",
+    "aws-lambda",
+    "dynamodb",
+    "eventbridge",
+    "eventbridge-scheduler",
+    "s3",
+    "aws-sam",
+    "saga-pattern",
+    "idempotency",
+    "typescript",
+    "nodejs"
+  ],
   "engines": {
     "node": ">=24"
   },
@@ -17,7 +40,8 @@
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "validate": "sam validate --lint --region eu-north-1",
-    "build": "sam build",
+    "build": "sam build && tsx scripts/fix-sourcemaps.ts",
+    "fix-sourcemaps": "tsx scripts/fix-sourcemaps.ts",
     "seed": "tsx scripts/seed.ts",
     "change-price": "tsx scripts/change-price.ts",
     "schedule": "tsx scripts/schedule.ts",

@@ -152,7 +152,7 @@
       "executions": [
         "2ee23f92-00ab-d552-a646-635cb9fd8d90_8ec6cb10-c0a4-f400-530e-39f2c7121ebf"
       ],
-      "note": "Send Notification failed twice; Mark Notification Failed (direct DynamoDB) ran.",
+      "note": "Send Notification was tried 3 times (MaxAttempts 2 = 2 retries) and failed each time; Mark Notification Failed (direct DynamoDB) ran; Process Payment ran once.",
       "failedChecks": []
     },
     {

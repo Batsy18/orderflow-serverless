@@ -384,7 +384,8 @@ export const FILE_SCENARIOS: FileScenario[] = [
       ...payment(o, 'SUCCEEDED', 1),
       expectDelta(o, { P100: -1 }),
     ],
-    note: () => 'Send Notification failed twice; Mark Notification Failed (direct DynamoDB) ran.',
+    note: () =>
+      'Send Notification was tried 3 times (MaxAttempts 2 = 2 retries) and failed each time; Mark Notification Failed (direct DynamoDB) ran; Process Payment ran once.',
   },
   {
     id: 'E02',

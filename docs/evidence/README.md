@@ -31,13 +31,16 @@ Execution names come from the results table. In the Step Functions console, open
 | `14-dynamodb-products.png`     | Products table → Explore table items                                                                             | Stock after the run (P100 43, P200 18, P300 0, P400 8) and P100 back at 12000                                                                   |
 | `15-s3-incoming.png`           | S3 → data bucket → `orders/incoming/`                                                                            | The uploaded scenario files                                                                                                                     |
 
-Logs Insights query (change the orderId as needed):
+Logs Insights query (change the orderId as needed). `@log` contains the account ID (`<account>:/aws/lambda/…`), so the query parses only the function name out of it and never displays `@log` itself:
 
 ```
-fields @timestamp, @log, level, message, orderId
+parse @log "*/aws/lambda/orderflow-dev-*Function-*" as acct, fn, suffix
 | filter orderId = "ORD-1006"
 | sort @timestamp asc
+| display @timestamp, fn, level, message, orderId
 ```
+
+Set the time range in the console's **local time** zone (the default), or switch it to UTC and use **15:30–16:30 UTC on 2026-12-14** for the documented run (it ran 15:42–15:44 UTC).
 
 The order workflow's own execution log (every state with input and output) is in `/aws/vendedlogs/states/orderflow-dev-order-processing`; search it with `filter @message like "ORD-1006"`.
 

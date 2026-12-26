@@ -19,7 +19,12 @@ export function conditionFailed(currentItem?: Record<string, unknown>) {
   });
 }
 
-export type Reason = 'None' | 'ConditionalCheckFailed' | { failedWith: Record<string, unknown> };
+export type Reason =
+  | 'None'
+  | 'ConditionalCheckFailed'
+  | 'TransactionConflict'
+  | 'ThrottlingError'
+  | { failedWith: Record<string, unknown> };
 
 /** A cancelled transaction with one reason per action, in action order. */
 export function transactionCancelled(reasons: Reason[]) {

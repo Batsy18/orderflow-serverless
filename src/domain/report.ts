@@ -8,24 +8,38 @@ export const REPORTS_PREFIX = 'reports/';
 export interface ReportWindow {
   start: string;
   end: string;
+  /**
+   * The last millisecond inside the window (end - 1 ms). The window is half-open, [start, end):
+   * DynamoDB has no "< end" for sort keys together with ">= start", so the query uses
+   * BETWEEN start AND queryEnd. An order processed exactly at `end` belongs to the next window,
+   * so consecutive windows neither overlap nor leave gaps (Varsayımlar #11).
+   */
+  queryEnd: string;
   /** Every UTC date (YYYY-MM-DD) the window touches: one GSI partition to query per date. */
   dates: string[];
 }
 
-/** The window [now - windowMinutes, now] (Varsayımlar #11: production 1440, demo 5). */
+/** The half-open window [now - windowMinutes, now) (Varsayımlar #11: production 1440, demo 5). */
 export function reportWindow(now: Date, windowMinutes: number): ReportWindow {
   if (!Number.isInteger(windowMinutes) || windowMinutes < 1) {
     throw new Error(`windowMinutes must be a whole number >= 1, got ${windowMinutes}`);
   }
   const end = now;
   const start = new Date(end.getTime() - windowMinutes * 60_000);
+  const queryEnd = new Date(end.getTime() - 1);
   const dates: string[] = [];
   const day = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
-  while (day.getTime() <= end.getTime()) {
+  // Up to queryEnd, not end: a window ending exactly at midnight does not touch the next day.
+  while (day.getTime() <= queryEnd.getTime()) {
     dates.push(day.toISOString().slice(0, 10));
     day.setUTCDate(day.getUTCDate() + 1);
   }
-  return { start: start.toISOString(), end: end.toISOString(), dates };
+  return {
+    start: start.toISOString(),
+    end: end.toISOString(),
+    queryEnd: queryEnd.toISOString(),
+    dates,
+  };
 }
 
 /** The fields of a ByProcessedDate GSI item the report needs. */

@@ -31,6 +31,15 @@ export class InventoryConflictError extends Error {
   override readonly name = 'InventoryConflictError';
 }
 
+/**
+ * The commit transaction was cancelled because another transaction was writing the same item at
+ * the same moment (cancellation reason `TransactionConflict`). Nothing was written, so the state
+ * machine retries it with jitter; if the retries run out, the order is refunded and rejected.
+ */
+export class TransactionConflictError extends Error {
+  override readonly name = 'TransactionConflictError';
+}
+
 /** Simulated notification provider failure. */
 export class NotificationError extends Error {
   override readonly name = 'NotificationError';

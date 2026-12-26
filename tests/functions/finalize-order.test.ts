@@ -1,7 +1,7 @@
 import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { handler } from '../../src/functions/finalize-order/handler';
-import { InventoryConflictError } from '../../src/lib/errors';
+import { InventoryConflictError, TransactionConflictError } from '../../src/lib/errors';
 import { ddbMock, transactionCancelled } from '../helpers/aws';
 
 const event = {
@@ -113,15 +113,43 @@ describe('finalize-order', () => {
     expect((error as Error).message).toMatch(/REFUNDED, expected PAID/);
   });
 
-  it('rethrows a cancellation that is not a condition failure (e.g. TransactionConflict)', async () => {
-    const conflict = transactionCancelled([
-      'None',
-      'TransactionConflict' as never,
-      'None',
-      'None',
-      'None',
-    ]);
+  it('throws TransactionConflictError when a stock row conflicted with a concurrent write', async () => {
+    const conflict = transactionCancelled(['None', 'TransactionConflict', 'None', 'None', 'None']);
     ddbMock.on(TransactWriteCommand).rejects(conflict);
-    await expect(handler(event)).rejects.toBe(conflict);
+
+    const error = await handler(event).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(TransactionConflictError);
+    expect((error as Error).name).toBe('TransactionConflictError');
+    expect((error as Error).message).toContain('ORD-1');
+    expect((error as Error).cause).toBe(conflict);
+  });
+
+  it('throws TransactionConflictError when the META row conflicted', async () => {
+    ddbMock
+      .on(TransactWriteCommand)
+      .rejects(transactionCancelled(['TransactionConflict', 'None', 'None', 'None', 'None']));
+    await expect(handler(event)).rejects.toBeInstanceOf(TransactionConflictError);
+  });
+
+  it('prefers InventoryConflictError when a stock condition failed AND another row conflicted', async () => {
+    // Retrying cannot help when the stock is really gone.
+    ddbMock
+      .on(TransactWriteCommand)
+      .rejects(
+        transactionCancelled([
+          'None',
+          'TransactionConflict',
+          'None',
+          'ConditionalCheckFailed',
+          'None',
+        ]),
+      );
+    await expect(handler(event)).rejects.toBeInstanceOf(InventoryConflictError);
+  });
+
+  it('rethrows any other cancellation (e.g. ThrottlingError) as is', async () => {
+    const throttled = transactionCancelled(['None', 'ThrottlingError', 'None', 'None', 'None']);
+    ddbMock.on(TransactWriteCommand).rejects(throttled);
+    await expect(handler(event)).rejects.toBe(throttled);
   });
 });

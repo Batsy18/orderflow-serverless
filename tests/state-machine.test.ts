@@ -122,6 +122,24 @@ describe('order-processing ASL contract', () => {
     });
     expect(top['Refund Payment']?.Next).toBe('Reject Order');
   });
+
+  it('retries TransactionConflictError on Finalize Order with jitter, then refunds and rejects', () => {
+    const finalize = top['Finalize Order'];
+    expect(finalize?.Retry).toContainEqual({
+      ErrorEquals: ['TransactionConflictError'],
+      IntervalSeconds: 1,
+      MaxAttempts: 3,
+      BackoffRate: 2,
+      JitterStrategy: 'FULL',
+    });
+    expect(finalize?.Catch?.[1]).toMatchObject({
+      ErrorEquals: ['TransactionConflictError'],
+      Assign: { rejectionReason: 'TRANSACTION_CONFLICT' },
+      Next: 'Refund Payment',
+    });
+    // Retried errors must not be caught by States.ALL first: the specific Catch comes before it.
+    expect(finalize?.Catch?.at(-1)?.ErrorEquals).toEqual(['States.ALL']);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -460,6 +478,28 @@ describe('order-processing paths (every expression must return a value)', () => 
       'Order Rejected',
     ]);
     expect(args['Reject Order']).toMatchObject({ reason: 'OUT_OF_STOCK_AT_COMMIT' });
+  });
+
+  it('commit conflict after the retries: refund, then reject with TRANSACTION_CONFLICT', async () => {
+    const { path, args } = await run(
+      scenarioFor(testOrder('T01-valid.json'), {
+        'Finalize Order': lambdaError(
+          'TransactionConflictError',
+          'Commit transaction for ORD-1001 conflicted with a concurrent write',
+        ),
+      }),
+    );
+    expect(path.slice(-4)).toEqual([
+      'Finalize Order',
+      'Refund Payment',
+      'Reject Order',
+      'Order Rejected',
+    ]);
+    expect(args['Reject Order']).toMatchObject({
+      registered: true,
+      reason: 'TRANSACTION_CONFLICT',
+      details: ['Commit transaction for ORD-1001 conflicted with a concurrent write'],
+    });
   });
 
   it('unexpected errors end in Processing Failed, even without a Cause', async () => {

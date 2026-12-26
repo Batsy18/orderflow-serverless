@@ -97,6 +97,50 @@ describe('template.yaml', () => {
     });
   });
 
+  it('gives the order rule an explicit RetryPolicy and an encrypted 14-day dead-letter queue', () => {
+    const events = template.Resources.OrderProcessingStateMachine?.Properties?.Events as Record<
+      string,
+      { Type: string; Properties: Record<string, unknown> }
+    >;
+    const rule = events.OrderFileUploaded;
+    expect(rule?.Type).toBe('EventBridgeRule');
+    expect(rule?.Properties).toMatchObject({
+      RetryPolicy: { MaximumRetryAttempts: 20, MaximumEventAgeInSeconds: 3600 },
+      DeadLetterConfig: { Arn: { 'Fn::GetAtt': ['OrderEventsDeadLetterQueue', 'Arn'] } },
+    });
+
+    const queue = template.Resources.OrderEventsDeadLetterQueue;
+    expect(queue?.Type).toBe('AWS::SQS::Queue');
+    expect(queue?.Properties).toMatchObject({
+      SqsManagedSseEnabled: true,
+      MessageRetentionPeriod: 14 * 24 * 60 * 60,
+    });
+
+    // Only EventBridge, only SendMessage, only for this rule (the logical ID SAM generates).
+    const policy = template.Resources.OrderEventsDeadLetterQueuePolicy;
+    expect(policy?.Type).toBe('AWS::SQS::QueuePolicy');
+    expect(policy?.Properties).toMatchObject({
+      Queues: [{ Ref: 'OrderEventsDeadLetterQueue' }],
+      PolicyDocument: {
+        Statement: [
+          {
+            Effect: 'Allow',
+            Principal: { Service: 'events.amazonaws.com' },
+            Action: 'sqs:SendMessage',
+            Resource: { 'Fn::GetAtt': ['OrderEventsDeadLetterQueue', 'Arn'] },
+            Condition: {
+              ArnEquals: {
+                'aws:SourceArn': {
+                  'Fn::GetAtt': ['OrderProcessingStateMachineOrderFileUploaded', 'Arn'],
+                },
+              },
+            },
+          },
+        ],
+      },
+    });
+  });
+
   it('no longer has the Phase 0 placeholder output for ReportScheduleState', () => {
     expect(template.Outputs).not.toHaveProperty('ReportScheduleState');
     expect(template.Outputs).toHaveProperty('DailyReportStateMachineArn');

@@ -2,7 +2,7 @@ import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { getDocumentClient, requireEnv } from '../../lib/dynamo';
-import { InventoryConflictError } from '../../lib/errors';
+import { InventoryConflictError, TransactionConflictError } from '../../lib/errors';
 import { logger, startInvocation } from '../../lib/logger';
 import {
   orderItemKey,
@@ -128,7 +128,18 @@ export const handler = async (event: FinalizeOrderInput): Promise<FinalizeOrderO
       });
     }
 
-    // 3. Anything else (e.g. TransactionConflict with a concurrent write) is retryable as is.
+    // 3. A concurrent transaction touched one of our items: nothing was written, so this is safe
+    //    to retry. The state machine retries TransactionConflictError with jitter, then refunds.
+    const conflicted = reasons.some((reason) => reason?.Code === 'TransactionConflict');
+    if (conflicted) {
+      logger.warn('Commit transaction conflicted with a concurrent write');
+      throw new TransactionConflictError(
+        `Commit transaction for ${orderId} conflicted with a concurrent write`,
+        { cause: error },
+      );
+    }
+
+    // 4. Anything else (e.g. ThrottlingError) is rethrown as is.
     throw error;
   }
 

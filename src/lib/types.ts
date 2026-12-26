@@ -46,7 +46,8 @@ export type RejectionReason =
   | 'UNKNOWN_PRODUCT'
   | 'OUT_OF_STOCK'
   | 'PAYMENT_FAILED'
-  | 'OUT_OF_STOCK_AT_COMMIT';
+  | 'OUT_OF_STOCK_AT_COMMIT'
+  | 'TRANSACTION_CONFLICT';
 
 export type DeliveryType = 'STANDARD' | 'EXPRESS';
 export type PaymentMethod = 'CREDIT_CARD' | 'DEBIT_CARD' | 'WALLET';

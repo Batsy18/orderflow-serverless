@@ -161,7 +161,11 @@ describe('build-report', () => {
     expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(3);
     expect(ddbMock.commandCalls(QueryCommand)[0]?.args[0].input).toMatchObject({
       IndexName: 'ByProcessedDate',
-      KeyConditionExpression: 'processedDate = :date AND processedAt BETWEEN :start AND :end',
+      KeyConditionExpression: 'processedDate = :date AND processedAt BETWEEN :start AND :queryEnd',
+      ExpressionAttributeValues: {
+        ':start': '2026-12-13T00:02:00.000Z',
+        ':queryEnd': '2026-12-14T00:01:59.999Z',
+      },
     });
     expect(result.hasOrders).toBe(true);
     expect(result.reportKey).toBe('reports/2026-12-14/report-2026-12-14T00-02-00.000Z.json');
@@ -185,5 +189,53 @@ describe('build-report', () => {
 
   it('rejects an invalid "now"', async () => {
     await expect(buildReport({ windowMinutes: 5, now: 'yesterday' })).rejects.toThrow(/valid date/);
+  });
+
+  it('counts an order finished exactly on the boundary in one report only (half-open window)', async () => {
+    // A fake GSI that evaluates the key condition like DynamoDB: date equality, inclusive BETWEEN.
+    const rows = [
+      {
+        processedDate: '2026-12-13',
+        processedAt: '2026-12-13T10:04:59.999Z',
+        SK: 'META',
+        status: 'CONFIRMED',
+        totalAmount: 100,
+      },
+      {
+        processedDate: '2026-12-13',
+        processedAt: '2026-12-13T10:05:00.000Z',
+        SK: 'META',
+        status: 'CONFIRMED',
+        totalAmount: 200,
+      },
+      {
+        processedDate: '2026-12-13',
+        processedAt: '2026-12-13T10:10:00.000Z',
+        SK: 'META',
+        status: 'CONFIRMED',
+        totalAmount: 400,
+      },
+    ];
+    ddbMock
+      .on(QueryCommand)
+      .callsFake((input: { ExpressionAttributeValues: Record<string, string> }) => {
+        const v = input.ExpressionAttributeValues;
+        const start = v[':start'] ?? '';
+        const last = v[':queryEnd'] ?? '';
+        return {
+          Items: rows.filter(
+            (r) =>
+              r.processedDate === v[':date'] && r.processedAt >= start && r.processedAt <= last,
+          ),
+        };
+      });
+
+    const first = await buildReport({ windowMinutes: 5, now: '2026-12-13T10:05:00.000Z' });
+    const second = await buildReport({ windowMinutes: 5, now: '2026-12-13T10:10:00.000Z' });
+
+    // 10:04:59.999 -> first; 10:05:00.000 (the boundary) -> second only; 10:10:00.000 -> neither
+    // (it belongs to the window that starts at 10:10).
+    expect(first.report).toMatchObject({ confirmed: 1, totalRevenue: 100 });
+    expect(second.report).toMatchObject({ confirmed: 1, totalRevenue: 200 });
   });
 });

@@ -464,6 +464,39 @@ Resources:
             AbortIncompleteMultipartUpload:
               DaysAfterInitiation: 1
 
+  # Dead-letter queue of the order rule's target. EventBridge retries a failed StartExecution
+  # (for example a throttle) according to the target's RetryPolicy; when the retries run out,
+  # the event lands here instead of being dropped, and waits 14 days for inspection or a resend.
+  OrderEventsDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600 # 14 days, the SQS maximum
+
+  # Only EventBridge, and only on behalf of our order rule, may send to the DLQ. SAM writes this
+  # policy itself only for a DLQ it creates (Type: SQS); ours is declared here to set encryption
+  # and retention, so the policy is ours too.
+  OrderEventsDeadLetterQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref OrderEventsDeadLetterQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowOrderRuleDeadLetters
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt OrderEventsDeadLetterQueue.Arn
+            Condition:
+              ArnEquals:
+                # The rule SAM generates from the OrderFileUploaded event below.
+                aws:SourceArn: !GetAtt OrderProcessingStateMachineOrderFileUploaded.Arn
+
   # ---------------------------------------------------------------------------
   # Order workflow (Phase 3): Standard state machine (ADR #5), started by an
   # EventBridge rule for every order file uploaded under orders/incoming/ (ADR #6).
@@ -570,6 +603,13 @@ Resources:
                 bucket: $.detail.bucket.name
                 key: $.detail.object.key
               InputTemplate: '{"bucket": "<bucket>", "key": "<key>"}'
+            # Explicit instead of the defaults (185 attempts / 24 h): an order that cannot be started
+            # within an hour goes to the DLQ, where it is visible, instead of retrying silently.
+            RetryPolicy:
+              MaximumRetryAttempts: 20
+              MaximumEventAgeInSeconds: 3600
+            DeadLetterConfig:
+              Arn: !GetAtt OrderEventsDeadLetterQueue.Arn
 
   # ---------------------------------------------------------------------------
   # Report workflow (Phase 4): Standard state machine (ADR #5) started by an EventBridge
@@ -660,6 +700,9 @@ Outputs:
   DataBucketName:
     Description: S3 bucket for order files (orders/incoming/) and reports (reports/).
     Value: !Ref DataBucket
+  OrderEventsDeadLetterQueueUrl:
+    Description: SQS dead-letter queue for order upload events EventBridge could not deliver.
+    Value: !Ref OrderEventsDeadLetterQueue
   DailyReportStateMachineArn:
     Description: State machine that writes one report to reports/ in the data bucket.
     Value: !Ref DailyReportStateMachine

@@ -2,39 +2,77 @@
 
 Event-driven serverless order processing on AWS — Step Functions orchestration (Parallel, Map, Retry/Catch, saga compensation), idempotent DynamoDB transactions, S3 + EventBridge triggers and scheduled reporting, deployed with AWS SAM.
 
+> **Quick links for reviewers**
+>
+> - **Business assumptions:** [Business assumptions and design decisions](#business-assumptions-and-design-decisions) (16 decisions, each with scenario, decision, reasoning, implementation and limitations)
+> - **Architecture questions:** [Q1](#q1-standard-vs-express-workflows) · [Q2](#q2-rds-vs-dynamodb-under-rising-lambda-concurrency) · [Q3](#q3-what-runs-in-parallel-and-what-must-be-sequential) · [Q4](#q4-100000-order-files-in-one-hour) · [Q5](#q5-the-last-unit-and-payment-succeeded-but-the-next-step-failed)
+> - **Test results:** [docs/test-results.md](docs/test-results.md) (T1–T11 plus three extra scenarios, run against the deployed stack)
+> - **Evidence:** [console screenshots](#evidence) in [docs/evidence/](docs/evidence/README.md)
+> - **Architecture diagram:** [Architecture](#architecture)
+
 ## Contents
 
 1. [Overview](#overview)
 2. [Architecture](#architecture)
 3. [Workflows](#workflows)
+   - [Trigger: S3 → EventBridge → Step Functions](#trigger-s3--eventbridge--step-functions)
+   - [Order workflow (statemachines/order-processing.asl.json)](#order-workflow-statemachinesorder-processingasljson)
+   - [Scheduled reporting (statemachines/daily-report.asl.json)](#scheduled-reporting-statemachinesdaily-reportasljson)
 4. [Database design](#database-design)
+   - [Why DynamoDB](#why-dynamodb)
 5. [Business assumptions and design decisions](#business-assumptions-and-design-decisions)
+   - [1. What is a valid order?](#1-what-is-a-valid-order)
+   - [2. Files rejected before registration (invalid files and INVALID# keys)](#2-files-rejected-before-registration-invalid-files-and-invalid-keys)
+   - [3. Discount base and the $500 boundary](#3-discount-base-and-the-500-boundary)
+   - [4. Express delivery charge](#4-express-delivery-charge)
+   - [5. Money in integer cents, single currency](#5-money-in-integer-cents-single-currency)
+   - [6. When stock is deducted](#6-when-stock-is-deducted)
+   - [7. Price snapshot](#7-price-snapshot)
+   - [8. Temporary vs. permanent payment errors](#8-temporary-vs-permanent-payment-errors)
+   - [9. Payment succeeded, but a later step failed](#9-payment-succeeded-but-a-later-step-failed)
+   - [10. Notification failure](#10-notification-failure)
+   - [11. Duplicate orders (DUP# rows)](#11-duplicate-orders-dup-rows)
+   - [12. Two customers order the last unit at the same time](#12-two-customers-order-the-last-unit-at-the-same-time)
+   - [13. Blocked or unknown customer](#13-blocked-or-unknown-customer)
+   - [14. Report period](#14-report-period)
+   - [15. Empty-period report](#15-empty-period-report)
+   - [16. Workflow end states](#16-workflow-end-states)
+   - [Design decisions (summary)](#design-decisions-summary)
 6. [Deployment and configuration](#deployment-and-configuration)
+   - [Prerequisites](#prerequisites)
+   - [Steps](#steps)
+   - [Development commands](#development-commands)
 7. [Testing](#testing)
+   - [Evidence](#evidence)
 8. [Architecture questions](#architecture-questions)
+   - [Q1. Standard vs. Express workflows](#q1-standard-vs-express-workflows)
+   - [Q2. RDS vs. DynamoDB under rising Lambda concurrency](#q2-rds-vs-dynamodb-under-rising-lambda-concurrency)
+   - [Q3. What runs in parallel and what must be sequential](#q3-what-runs-in-parallel-and-what-must-be-sequential)
+   - [Q4. 100,000 order files in one hour](#q4-100000-order-files-in-one-hour)
+   - [Q5. The last unit, and "payment succeeded but the next step failed"](#q5-the-last-unit-and-payment-succeeded-but-the-next-step-failed)
 9. [Known limitations](#known-limitations)
 
 ## Overview
 
 An order arrives as a JSON file uploaded to S3. The upload starts an AWS Step Functions workflow through an EventBridge rule. The workflow validates the order and makes sure it is not a duplicate. It checks the customer and every product (in parallel) against DynamoDB, prices the order, takes a simulated payment (with retries), and confirms it. The confirmation is one DynamoDB transaction that also decrements the stock. Then it sends a simulated notification. Every outcome is stored in DynamoDB: confirmed, rejected (with a reason), or duplicate. A second workflow, started by EventBridge Scheduler, summarizes each period's orders into a JSON report in S3.
 
-| What                                  | Where                                                                                                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Infrastructure as code (AWS SAM)      | [`template.yaml`](template.yaml): tables, bucket, 12 Lambda functions, 2 state machines, EventBridge rule, EventBridge Scheduler, IAM                              |
-| Workflow definitions (ASL, JSONata)   | [`statemachines/order-processing.asl.json`](statemachines/order-processing.asl.json), [`statemachines/daily-report.asl.json`](statemachines/daily-report.asl.json) |
-| Lambda handlers (thin)                | [`src/functions/<name>/handler.ts`](src/functions/)                                                                                                                |
-| Business rules (pure, unit-tested)    | [`src/domain/`](src/domain/)                                                                                                                                       |
-| Data model types, DynamoDB helpers    | [`src/lib/types.ts`](src/lib/types.ts), [`src/lib/dynamo.ts`](src/lib/dynamo.ts)                                                                                   |
-| Seed data and scripts                 | [`data/seed/`](data/seed/), [`scripts/`](scripts/)                                                                                                                 |
-| Sample orders and test data           | [`test-orders/`](test-orders/README.md)                                                                                                                            |
-| Live test results and evidence        | [`docs/test-results.md`](docs/test-results.md), [`docs/evidence/`](docs/evidence/README.md)                                                                        |
-| Architecture diagram (draw.io source) | [`docs/architecture.drawio`](docs/architecture.drawio) → `docs/architecture.png`                                                                                   |
+| What                                  | Where                                                                                                                                                                 |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Infrastructure as code (AWS SAM)      | [`template.yaml`](template.yaml): tables, bucket, 12 Lambda functions, 2 state machines, EventBridge rule (with an SQS dead-letter queue), EventBridge Scheduler, IAM |
+| Workflow definitions (ASL, JSONata)   | [`statemachines/order-processing.asl.json`](statemachines/order-processing.asl.json), [`statemachines/daily-report.asl.json`](statemachines/daily-report.asl.json)    |
+| Lambda handlers (thin)                | [`src/functions/<name>/handler.ts`](src/functions/)                                                                                                                   |
+| Business rules (pure, unit-tested)    | [`src/domain/`](src/domain/)                                                                                                                                          |
+| Data model types, DynamoDB helpers    | [`src/lib/types.ts`](src/lib/types.ts), [`src/lib/dynamo.ts`](src/lib/dynamo.ts)                                                                                      |
+| Seed data and scripts                 | [`data/seed/`](data/seed/), [`scripts/`](scripts/)                                                                                                                    |
+| Sample orders and test data           | [`test-orders/`](test-orders/README.md)                                                                                                                               |
+| Live test results and evidence        | [`docs/test-results.md`](docs/test-results.md), [`docs/evidence/`](docs/evidence/README.md)                                                                           |
+| Architecture diagram (draw.io source) | [`docs/architecture.drawio`](docs/architecture.drawio) → [`docs/architecture.drawio.png`](docs/architecture.drawio.png)                                               |
 
 Stack: TypeScript on Node.js 24 (arm64), bundled with esbuild · AWS Step Functions (Standard) · AWS Lambda · Amazon DynamoDB (on-demand) · Amazon S3 · Amazon EventBridge (rule and Scheduler) · CloudWatch Logs · AWS X-Ray · AWS SAM · Vitest · GitHub Actions.
 
 ## Architecture
 
-![Architecture diagram](docs/architecture.png)
+![Architecture diagram](docs/architecture.drawio.png)
 
 The diagram is drawn as code in [`docs/architecture.drawio`](docs/architecture.drawio) (open it in [draw.io](https://app.diagrams.net)). The same picture as a Mermaid diagram, which GitHub renders:
 
@@ -112,6 +150,8 @@ detail:
 
 An input transformer passes just `{ "bucket", "key" }` to the workflow.
 
+**When the start fails.** If EventBridge cannot start the execution (for example because Step Functions throttles `StartExecution`), it retries according to the target's explicit **RetryPolicy**: at most 20 retries within 1 hour (instead of the defaults, 185 retries within 24 hours). An event whose retries run out is not dropped. It goes to an **SQS dead-letter queue** (`OrderEventsDeadLetterQueue`: SSE-SQS encrypted, 14-day retention), where it can be inspected and sent again. A queue policy allows only `events.amazonaws.com`, and only for this rule (`aws:SourceArn`), to send to it. The queue URL is the stack output `OrderEventsDeadLetterQueueUrl`.
+
 **Why this cannot recurse:** the report workflow writes its output to `reports/` in the same bucket. Those uploads are also `Object Created` events, but their keys never match `orders/incoming/*.json`, so a report can never start an order execution. Without the prefix filter, every report would trigger the order workflow, which in turn could be followed by another report. Files under `orders/incoming/` that are not `.json` are ignored too.
 
 ### Order workflow (`statemachines/order-processing.asl.json`)
@@ -157,23 +197,23 @@ flowchart TD
     Load & Validate & Register & Par & Calc & Pay & Fin & Refund & Notify & MarkFail & RecInvalid & Reject -.->|unexpected error| Failed[[Processing Failed]]
 ```
 
-| State                                                | Type                                   | What it does                                                                                                                                                                                            |
-| ---------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Load Order                                           | Task (Lambda)                          | Reads the file from S3 and parses it. A broken, non-object or too-large file throws `InvalidOrderFileError`, which a **Catch** routes to _Record Invalid Order_.                                        |
-| Validate Order                                       | Task (Lambda)                          | Pure validation; returns `{ valid, errors, order }`.                                                                                                                                                    |
-| Is Order Valid?                                      | **Choice**                             | Valid → register; otherwise the errors become the rejection details.                                                                                                                                    |
-| Register Order                                       | Task (Lambda)                          | Conditional put of the order header (idempotency gate); stores the execution ARN on the order.                                                                                                          |
-| Is Duplicate?                                        | **Choice**                             | A known `orderId` ends in _Duplicate Ignored_: no payment, no stock change.                                                                                                                             |
-| Check Customer And Stock                             | **Parallel**                           | Two independent branches at the same time: the **Map** _Check Items_ (one _Check Item Availability_ per order line, at most 10 concurrently, each snapshotting the current price) and _Check Customer_. |
-| All Checks Passed?                                   | **Choice**                             | All good → pricing. Otherwise the first matching reason wins: `UNKNOWN_CUSTOMER`, `CUSTOMER_BLOCKED`, `UNKNOWN_PRODUCT`, `OUT_OF_STOCK`.                                                                |
-| Calculate Total                                      | Task (Lambda)                          | Subtotal, 10% discount above $500, +$15 express.                                                                                                                                                        |
-| Process Payment                                      | Task (Lambda)                          | **Retry** on `TemporaryPaymentError` (2 s, ×2 backoff, 3 retries). **Catch** on `PermanentPaymentError`, `PaymentAlreadyFinalizedError` or exhausted retries → `PAYMENT_FAILED`.                        |
-| Finalize Order                                       | Task (Lambda)                          | One DynamoDB transaction: stock decrement, order lines, `CONFIRMED`. **Catch** `InventoryConflictError` → _Refund Payment_ (saga compensation) → `OUT_OF_STOCK_AT_COMMIT`.                              |
-| Send Notification                                    | Task (Lambda)                          | **Retry** on `NotificationError` (`MaxAttempts: 2`, i.e. 2 retries, 3 attempts in all), then **Catch** → _Mark Notification Failed_. The order stays confirmed and payment is never repeated.           |
-| Mark Notification Failed                             | Task (**direct DynamoDB** integration) | `notificationStatus = FAILED`, without a Lambda.                                                                                                                                                        |
-| Record Invalid Order / Reject Order                  | Task (Lambda)                          | Store the rejection as a final state with its reason.                                                                                                                                                   |
-| Order Confirmed / Order Rejected / Duplicate Ignored | **Succeed**                            | Business outcomes. A rejection is a correct result, not a system error.                                                                                                                                 |
-| Processing Failed                                    | **Fail**                               | Any unexpected error (every task has a `States.ALL` catch). Shown red in the console.                                                                                                                   |
+| State                                                | Type                                   | What it does                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Load Order                                           | Task (Lambda)                          | Reads the file from S3 and parses it. A broken, non-object or too-large file throws `InvalidOrderFileError`, which a **Catch** routes to _Record Invalid Order_.                                                                                                                                    |
+| Validate Order                                       | Task (Lambda)                          | Pure validation; returns `{ valid, errors, order }`.                                                                                                                                                                                                                                                |
+| Is Order Valid?                                      | **Choice**                             | Valid → register; otherwise the errors become the rejection details.                                                                                                                                                                                                                                |
+| Register Order                                       | Task (Lambda)                          | Conditional put of the order header (idempotency gate); stores the execution ARN on the order.                                                                                                                                                                                                      |
+| Is Duplicate?                                        | **Choice**                             | A known `orderId` ends in _Duplicate Ignored_: no payment, no stock change.                                                                                                                                                                                                                         |
+| Check Customer And Stock                             | **Parallel**                           | Two independent branches at the same time: the **Map** _Check Items_ (one _Check Item Availability_ per order line, at most 10 concurrently, each snapshotting the current price) and _Check Customer_.                                                                                             |
+| All Checks Passed?                                   | **Choice**                             | All good → pricing. Otherwise the first matching reason wins: `UNKNOWN_CUSTOMER`, `CUSTOMER_BLOCKED`, `UNKNOWN_PRODUCT`, `OUT_OF_STOCK`.                                                                                                                                                            |
+| Calculate Total                                      | Task (Lambda)                          | Subtotal, 10% discount above $500, +$15 express.                                                                                                                                                                                                                                                    |
+| Process Payment                                      | Task (Lambda)                          | **Retry** on `TemporaryPaymentError` (2 s, ×2 backoff, 3 retries). **Catch** on `PermanentPaymentError`, `PaymentAlreadyFinalizedError` or exhausted retries → `PAYMENT_FAILED`.                                                                                                                    |
+| Finalize Order                                       | Task (Lambda)                          | One DynamoDB transaction: stock decrement, order lines, `CONFIRMED`. **Retry** `TransactionConflictError` (1 s, ×2, 3 retries, jitter). **Catch** `InventoryConflictError` / `TransactionConflictError` → _Refund Payment_ (saga compensation) → `OUT_OF_STOCK_AT_COMMIT` / `TRANSACTION_CONFLICT`. |
+| Send Notification                                    | Task (Lambda)                          | **Retry** on `NotificationError` (`MaxAttempts: 2`, i.e. 2 retries, 3 attempts in all), then **Catch** → _Mark Notification Failed_. The order stays confirmed and payment is never repeated.                                                                                                       |
+| Mark Notification Failed                             | Task (**direct DynamoDB** integration) | `notificationStatus = FAILED`, without a Lambda.                                                                                                                                                                                                                                                    |
+| Record Invalid Order / Reject Order                  | Task (Lambda)                          | Store the rejection as a final state with its reason.                                                                                                                                                                                                                                               |
+| Order Confirmed / Order Rejected / Duplicate Ignored | **Succeed**                            | Business outcomes. A rejection is a correct result, not a system error.                                                                                                                                                                                                                             |
+| Processing Failed                                    | **Fail**                               | Any unexpected error (every task has a `States.ALL` catch). Shown red in the console.                                                                                                                                                                                                               |
 
 Every Lambda task also retries the transient Lambda service errors (`Lambda.ServiceException`, `Lambda.TooManyRequestsException`, ...). The workflow logs every step, with its input and output, to a dedicated CloudWatch log group (14-day retention) and is traced with X-Ray.
 
@@ -408,6 +448,7 @@ The assignment leaves several business rules open. Each decision below is writte
 - **Scenario:** After the money has been taken, the confirmation, the notification or the infrastructure can still fail.
 - **Decision:** It depends on what failed.
   - **Stock conflict at commit:** _Finalize Order_ throws `InventoryConflictError`. The saga compensation _Refund Payment_ sets the payment to `REFUNDED`, then the order is `REJECTED` / `OUT_OF_STOCK_AT_COMMIT`.
+  - **Transaction conflict at commit:** a concurrent transaction wrote one of the same items at the same moment (cancellation reason `TransactionConflict`, not a failed condition). Nothing was written, so _Finalize Order_ throws `TransactionConflictError` and the state retries it (1 s, ×2 backoff, 3 retries, full jitter). If the conflict persists, the same compensation runs: _Refund Payment_ → `REJECTED` / `TRANSACTION_CONFLICT`.
   - **Notification failure:** the order stays `CONFIRMED` with `notificationStatus = FAILED` (decision 10).
   - **Unexpected system error:** the execution ends in the **Fail** state _Processing Failed_ and nothing is compensated automatically. The order keeps the status it had reached:
     - `PROCESSING`: payment never attempted.
@@ -416,6 +457,7 @@ The assignment leaves several business rules open. Each decision below is writte
     - `REFUNDED`: refunded, but the rejection could not be written.
 - **Reasoning:**
   - A stock conflict is an expected business case, so it gets an automatic and safe compensation.
+  - A transaction conflict is transient, so it is retried first. Only a conflict that survives the retries is compensated like a stock conflict: by then it is sustained contention, and the customer gets a clear answer and their money back instead of an order stuck in `PAID`.
   - An unknown error may be transient. Refunding automatically could undo an order that a simple redrive would complete.
   - The execution ARN is stored on the order, so the failed step can be found directly.
 - **Implementation:** The Catch blocks on _Finalize Order_ and _Send Notification_, [`refund-payment`](src/functions/refund-payment/handler.ts), and a `States.ALL` Catch → _Processing Failed_ on every task. Test E03 (refund path, [screenshot 09](docs/evidence/09-e03-refund-path-graph.png)) and E01.
@@ -452,7 +494,7 @@ The assignment leaves several business rules open. Each decision below is writte
   - The other fails its `availableQuantity >= quantity` condition and is refunded, then rejected with `OUT_OF_STOCK_AT_COMMIT`.
   - If the winner has already committed before the loser's Map check runs, the loser is rejected earlier with `OUT_OF_STOCK`, without being charged.
 - **Reasoning:** Only the database can arbitrate a race. Stock never goes below zero.
-- **Implementation:** [`finalize-order`](src/functions/finalize-order/handler.ts) maps a `ConditionalCheckFailed` on a stock row to `InventoryConflictError`. Test E03 ran ORD-1301 and ORD-1302 at once: P300 1 → 0, ORD-1302 `CONFIRMED`, ORD-1301 `REJECTED` / `OUT_OF_STOCK_AT_COMMIT` with payment `REFUNDED` ([screenshots 09 and 10](docs/evidence/)).
+- **Implementation:** [`finalize-order`](src/functions/finalize-order/handler.ts) maps a `ConditionalCheckFailed` on a stock row to `InventoryConflictError`. If the two transactions overlap so closely that DynamoDB cancels one with `TransactionConflict` instead, that one is retried (`TransactionConflictError`); on the retry it normally fails the stock condition, with the same `OUT_OF_STOCK_AT_COMMIT` outcome. Test E03 ran ORD-1301 and ORD-1302 at once: P300 1 → 0, ORD-1302 `CONFIRMED`, ORD-1301 `REJECTED` / `OUT_OF_STOCK_AT_COMMIT` with payment `REFUNDED` ([screenshots 09 and 10](docs/evidence/)).
 - **Limitations:** The loser sees a charge and a refund. A reservation before payment would avoid that.
 
 ### 13. Blocked or unknown customer
@@ -469,14 +511,13 @@ The assignment leaves several business rules open. Each decision below is writte
 - **Decision:**
   - **Demo:** every 5 minutes, covering the last 5 minutes.
   - **Production:** daily at 23:00 Europe/Istanbul, covering the **last 24 hours** (`windowMinutes = 1440`), not the calendar day.
+  - The window is **half-open**, `[start, end)`: an order processed exactly at `end` belongs to the next report. A DynamoDB sort-key condition cannot combine `>=` with `<`, so the query uses `processedAt BETWEEN start AND end − 1 ms` (`queryEnd`).
   - The window always ends at the schedule's **planned** time (`scheduledTime`, which EventBridge Scheduler fills in from `<aws.scheduler.scheduled-time>`). A manual run uses the execution's start time.
   - "Processed" means `CONFIRMED` + `REJECTED`. Duplicates are counted separately and are not part of revenue.
   - There are no cumulative totals: each report covers its own period.
-- **Reasoning:** Planned times are exactly one period apart, so the windows tile without overlaps or gaps. A retried run reports on the same window.
+- **Reasoning:** Planned times are exactly one period apart and each window excludes its end, so the windows tile without overlaps or gaps: every order is counted in exactly one report, even one processed in the boundary millisecond. A retried run reports on the same window.
 - **Implementation:** The template parameters `ReportScheduleExpression` and `ReportWindowMinutes`, the `ReportSchedule` resource in [`template.yaml`](template.yaml), [`build-report`](src/functions/build-report/handler.ts) and [`src/domain/report.ts`](src/domain/report.ts). T11: the sum of the two scheduled reports equals the run's totals ([test results](docs/test-results.md#t11-scheduled-workflow), [screenshots 16–19](docs/evidence/)).
-- **Limitations:**
-  - The window is closed on both ends (`processedAt BETWEEN start AND end`). An order finished in exactly the boundary millisecond is counted in two consecutive reports. The chance is tiny; a half-open window (`>= start AND < end`) would remove it.
-  - Report dates use UTC, while the schedule uses Istanbul time.
+- **Limitations:** Report dates use UTC, while the schedule uses Istanbul time.
 
 ### 15. Empty-period report
 
@@ -743,8 +784,7 @@ At this volume, Express would be roughly **50–130 times cheaper** for the orch
 
   In PostgreSQL the same guarantees would need `INSERT … ON CONFLICT DO NOTHING`, `UPDATE … WHERE stock >= $1` inside a transaction, and row locks. That works, but every one of those statements holds a connection, which is exactly the scarce resource.
 
-- **Hot-key risk.** A best-selling product is a single item, so it lives in a single partition. A partition serves at most 1,000 write units per second, and a transactional write costs 2 write units per item (prepare and commit). That caps the stock updates of one product at **≈ 500 confirmations per second**, whatever the table's total capacity. Long before that, concurrent transactions on the same item start to conflict (`TransactionCanceledException` with reason `TransactionConflict`). Our _Finalize Order_ does not retry that error yet ([Known limitations](#known-limitations)). Mitigations:
-  - Retry conflicts with jitter.
+- **Hot-key risk.** A best-selling product is a single item, so it lives in a single partition. A partition serves at most 1,000 write units per second, and a transactional write costs 2 write units per item (prepare and commit). That caps the stock updates of one product at **≈ 500 confirmations per second**, whatever the table's total capacity. Long before that, concurrent transactions on the same item start to conflict (`TransactionCanceledException` with reason `TransactionConflict`). Our _Finalize Order_ retries it with jitter (`TransactionConflictError`, 3 retries) and only then refunds and rejects (`TRANSACTION_CONFLICT`). Further mitigations:
   - Split a hot product's stock over N counter items (`P100#0` … `P100#9`) and decrement a random one.
   - Serialize each product's orders through a queue (SQS FIFO with the `productId` as message group).
 
@@ -784,15 +824,15 @@ Both would shorten the path, at the cost of more states to compensate.
 | Lambda concurrency                      | ≈ 40 concurrent (27.8/s × 1.43 s of Lambda time per order, measured on T05); more with cold starts (T01: 7.8 s → ≈ 220) | **10** concurrent executions (`get-account-settings`; a new account's limit, the documented default is 1,000), and at most 10 × concurrency = **100 invocations/s** | **First bottleneck.** We need ≈ 280 invocations/s (10 per order). Throttles surface as `Lambda.TooManyRequestsException`; our 3 retries with jitter cannot absorb a sustained overload, so orders end in _Processing Failed_. |
 | Step Functions `StartExecution`         | 27.8 starts/s                                                                                                           | bucket 800, refill **150/s** (eu-north-1 is not in the higher-quota group of us-east-1/us-west-2/eu-west-1)                                                         | Fine on average; a burst faster than 150/s empties the bucket and EventBridge has to retry.                                                                                                                                   |
 | Step Functions state transitions        | 27.8 × 16–18 ≈ **445–500/s**                                                                                            | bucket 800, refill **800/s**                                                                                                                                        | 56–63 % of the quota at steady state; any burst above ≈ 47 orders/s is throttled.                                                                                                                                             |
-| DynamoDB Products item of a best-seller | ≤ 27.8 transactional updates/s = ≤ 56 WCU/s, plus 27.8 strongly consistent reads/s                                      | 1,000 WCU / 3,000 RCU per partition (one item = one partition)                                                                                                      | Capacity is fine; **transaction conflicts** between near-simultaneous orders are the real risk (not retried today, see Q2).                                                                                                   |
+| DynamoDB Products item of a best-seller | ≤ 27.8 transactional updates/s = ≤ 56 WCU/s, plus 27.8 strongly consistent reads/s                                      | 1,000 WCU / 3,000 RCU per partition (one item = one partition)                                                                                                      | Capacity is fine; **transaction conflicts** between near-simultaneous orders are the real risk (retried with jitter, see Q2).                                                                                                 |
 | DynamoDB Orders GSI `ByProcessedDate`   | every write to a finished `META` lands in **one GSI partition per day** (`processedDate`), ≈ 30–60 writes/s             | 1,000 WCU/s per partition                                                                                                                                           | Fine at this rate; the first thing to shard (e.g. `processedDate#<0-9>`) at ~10×, since a throttled GSI also throttles the base table.                                                                                        |
 | S3 and EventBridge                      | 27.8 PUTs/s and events/s                                                                                                | 3,500 PUT/s per prefix; EventBridge scales automatically                                                                                                            | Not a bottleneck.                                                                                                                                                                                                             |
 
-Today the chain is **push-based**. Every upload immediately becomes an execution, and the only protection against overload is retries. The EventBridge rule has no dead-letter queue, so an event whose retries are exhausted is lost.
+Today the chain is **push-based**. Every upload immediately becomes an execution, and the main protection against overload is retries. The rule's target has an explicit RetryPolicy (20 retries within 1 hour) and an SQS dead-letter queue, so an event whose retries run out is kept for 14 days instead of being lost. Someone still has to notice it and send it again, though.
 
 **How SQS improves this.** Change the rule's target from the state machine to an SQS queue, and start executions at a controlled rate:
 
-1. **EventBridge rule → SQS queue** (with a **DLQ**, for example `maxReceiveCount: 5`). The queue absorbs any burst: 100,000 messages are nothing for SQS, and a message waits up to 14 days instead of being dropped.
+1. **EventBridge rule → SQS queue** (with its own **DLQ**, for example `maxReceiveCount: 5`; the rule's dead-letter queue is a first step in this direction). The queue absorbs any burst: 100,000 messages are nothing for SQS, and a message waits up to 14 days instead of being dropped.
 2. **A controlled consumer** that calls `StartExecution`. Two options:
    - an **EventBridge Pipe** (source SQS, batches of up to 10; target the state machine, asynchronous for Standard);
    - a small Lambda function with an SQS event source mapping whose **maximum concurrency** caps how many starts run at once.
@@ -817,13 +857,14 @@ With slightly different timing, the loser is rejected earlier, at the check (`OU
 
 **Payment succeeded, then a later step failed:**
 
-| What failed                                      | What happens                                                                                                                                                                                       | Evidence                                                                                                    |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Stock at commit (business conflict)              | Saga compensation: _Refund Payment_ → _Reject Order_. The payment record shows `REFUNDED`.                                                                                                         | E03 (above)                                                                                                 |
-| Notification                                     | 2 retries (3 attempts), then _Mark Notification Failed_; the order stays `CONFIRMED`, the payment is **not** repeated.                                                                             | **E01**: Send Notification ran 3 times, payment `SUCCEEDED` after 1 attempt, `notificationStatus = FAILED`. |
-| A transient error inside the payment step itself | Retried; the conditional `payment.status = PENDING` write makes the retry safe, and a retry after a success returns the stored result instead of charging again.                                   | **T06**: Process Payment scheduled twice, `payment.attempts = 2`, charged once, `CONFIRMED`.                |
-| A transient Lambda error in _Finalize Order_     | Retried; the step is idempotent (an already `CONFIRMED` order returns success).                                                                                                                    | Unit tests (`tests/functions/finalize-order.test.ts`).                                                      |
-| Anything unexpected                              | _Processing Failed_ (Fail); the order stays `PAID` (charged, not confirmed, no stock taken). It is found through the stored execution ARN and resolved with a Step Functions _redrive_ or by hand. | Decision 9; [Known limitations](#known-limitations).                                                        |
+| What failed                                       | What happens                                                                                                                                                                                       | Evidence                                                                                                    |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Stock at commit (business conflict)               | Saga compensation: _Refund Payment_ → _Reject Order_. The payment record shows `REFUNDED`.                                                                                                         | E03 (above)                                                                                                 |
+| Transaction conflict at commit (concurrent write) | Retried 3 times with jitter (nothing was written). If it persists: _Refund Payment_ → _Reject Order_ with `TRANSACTION_CONFLICT`.                                                                  | Unit and path tests (`tests/functions/finalize-order.test.ts`, `tests/state-machine.test.ts`).              |
+| Notification                                      | 2 retries (3 attempts), then _Mark Notification Failed_; the order stays `CONFIRMED`, the payment is **not** repeated.                                                                             | **E01**: Send Notification ran 3 times, payment `SUCCEEDED` after 1 attempt, `notificationStatus = FAILED`. |
+| A transient error inside the payment step itself  | Retried; the conditional `payment.status = PENDING` write makes the retry safe, and a retry after a success returns the stored result instead of charging again.                                   | **T06**: Process Payment scheduled twice, `payment.attempts = 2`, charged once, `CONFIRMED`.                |
+| A transient Lambda error in _Finalize Order_      | Retried; the step is idempotent (an already `CONFIRMED` order returns success).                                                                                                                    | Unit tests (`tests/functions/finalize-order.test.ts`).                                                      |
+| Anything unexpected                               | _Processing Failed_ (Fail); the order stays `PAID` (charged, not confirmed, no stock taken). It is found through the stored execution ARN and resolved with a Step Functions _redrive_ or by hand. | Decision 9; [Known limitations](#known-limitations).                                                        |
 
 In production we would add two things:
 
@@ -844,13 +885,12 @@ In production we would add two things:
 
   The execution ARN is stored on the order to find the failed step. A transient failure can be resumed with a Step Functions _redrive_ of that execution; otherwise the order is resolved by hand. Re-uploading the same file does not help: the idempotency gate ignores it as a duplicate.
 
-- **Transaction conflicts are not retried.** _Finalize Order_ rethrows a `TransactionCanceledException` that is not a failed stock condition (for example `TransactionConflict` between two simultaneous orders for the same product), and the state's Retry only covers Lambda service errors. The execution then ends in _Processing Failed_ with the order `PAID`. A Retry on `TransactionCanceledException` with jitter would fix this. It never occurred in the tests: E03's conflict surfaced as a failed condition, because one transaction had already committed.
-- **No dead-letter queue on the EventBridge rule.** If Step Functions keeps throttling `StartExecution` beyond EventBridge's retry window, the event is dropped. The SQS design in [Q4](#q4-100000-order-files-in-one-hour) addresses this.
+- **Transaction conflicts covered by tests only.** The `TransactionConflict` retry and compensation path (decision 9) is covered by unit and path tests. The live run never produced one: E03's race surfaced as a failed stock condition, because one transaction had already committed.
+- **Dead-lettered events are not resent automatically.** An order event that lands in the rule's dead-letter queue waits there for an operator, and there is no alarm on the queue depth yet.
 - **Account limits.** The development account has a Lambda concurrency limit of 10. That is plenty for the demo, but it is far from 100,000 orders an hour (Q4).
-- **Report window boundaries are inclusive** on both ends, so an order finished in exactly the boundary millisecond is counted in two consecutive reports (decision 14).
 - **Lambda log groups have no retention setting** and are not part of the stack: they never expire and survive `sam delete` (only the state machine log groups have 14-day retention).
 - **No resend of failed notifications.** `notificationStatus = FAILED` is recorded, but no job retries it later.
 - **Deploy sessions.** `aws login` credentials are short-lived. A deploy started from a stale session fails at CreateChangeSet with `S3 error: Access Denied`; log in again (see Troubleshooting).
-- **Builds before this version re-uploaded every function.** Earlier source maps contained SAM's random temporary build directory (and with it the local user path). As a result, every build produced different bundles, and every `sam deploy` updated all 12 functions, with the local path appearing in stack traces. `scripts/fix-sourcemaps.ts`, which runs as part of `npm run build`, now makes the paths project-relative. Two consecutive builds were verified to be byte-identical (bundles, maps, and SAM's checksums and zips). The currently deployed functions still carry the old maps until the next deploy.
+- **Builds before this version re-uploaded every function.** Earlier source maps contained SAM's random temporary build directory (and with it the local user path). As a result, every build produced different bundles, and every `sam deploy` updated all 12 functions, with the local path appearing in stack traces. `scripts/fix-sourcemaps.ts`, which runs as part of `npm run build`, now makes the paths project-relative. Two consecutive builds were verified to be byte-identical (bundles, maps, and SAM's checksums and zips). The fixed maps were deployed on 2026-12-26, so the deployed functions no longer contain the local path, and an unchanged function is no longer re-uploaded on the next deploy.
 
 Originally built as Assignment 3 for SE 4458 at Yaşar University.

@@ -9,8 +9,20 @@ describe('reportWindow', () => {
     expect(reportWindow(new Date('2026-12-13T10:05:00.000Z'), 5)).toEqual({
       start: '2026-12-13T10:00:00.000Z',
       end: '2026-12-13T10:05:00.000Z',
+      queryEnd: '2026-12-13T10:04:59.999Z',
       dates: ['2026-12-13'],
     });
+  });
+
+  it('is half-open: the last included instant is 1 ms before end, where the next window starts', () => {
+    const first = reportWindow(new Date('2026-12-13T10:05:00.000Z'), 5);
+    const next = reportWindow(new Date('2026-12-13T10:10:00.000Z'), 5);
+    expect(next.start).toBe(first.end);
+    expect(first.queryEnd < next.start).toBe(true);
+  });
+
+  it('does not query the next day when the window ends exactly at midnight', () => {
+    expect(reportWindow(new Date('2026-12-14T00:00:00.000Z'), 1440).dates).toEqual(['2026-12-13']);
   });
 
   it('lists every UTC day when the window crosses midnight', () => {

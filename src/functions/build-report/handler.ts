@@ -49,10 +49,16 @@ export const handler = async (event: BuildReportInput): Promise<BuildReportOutpu
         new QueryCommand({
           TableName: table,
           IndexName: PROCESSED_DATE_INDEX,
-          KeyConditionExpression: 'processedDate = :date AND processedAt BETWEEN :start AND :end',
+          // Half-open window [start, end): BETWEEN is inclusive, so it stops 1 ms before end.
+          KeyConditionExpression:
+            'processedDate = :date AND processedAt BETWEEN :start AND :queryEnd',
           ProjectionExpression: 'SK, #status, rejectionReason, totalAmount',
           ExpressionAttributeNames: { '#status': 'status' },
-          ExpressionAttributeValues: { ':date': date, ':start': window.start, ':end': window.end },
+          ExpressionAttributeValues: {
+            ':date': date,
+            ':start': window.start,
+            ':queryEnd': window.queryEnd,
+          },
           ExclusiveStartKey: startKey,
         }),
       );

@@ -438,6 +438,13 @@
           "MaxAttempts": 3,
           "BackoffRate": 2,
           "JitterStrategy": "FULL"
+        },
+        {
+          "ErrorEquals": ["TransactionConflictError"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
         }
       ],
       "Catch": [
@@ -446,6 +453,15 @@
           "Comment": "Stock ran out after payment: compensate (refund), then reject.",
           "Assign": {
             "rejectionReason": "OUT_OF_STOCK_AT_COMMIT",
+            "rejectionDetails": "{% [$parse($states.errorOutput.Cause).errorMessage] %}"
+          },
+          "Next": "Refund Payment"
+        },
+        {
+          "ErrorEquals": ["TransactionConflictError"],
+          "Comment": "A concurrent write kept conflicting through the retries (nothing was written): compensate (refund), then reject.",
+          "Assign": {
+            "rejectionReason": "TRANSACTION_CONFLICT",
             "rejectionDetails": "{% [$parse($states.errorOutput.Cause).errorMessage] %}"
           },
           "Next": "Refund Payment"
